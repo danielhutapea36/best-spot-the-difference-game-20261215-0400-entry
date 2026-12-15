@@ -1,87 +1,85 @@
-// input.js — mouse and keyboard. A click on a panel is translated to scene
-// coordinates and handed to the world; keys are H hint, M mute, R restart,
-// P pause is not needed (the timer is the pressure), Enter to start or move
-// on, 1/2/3 to pick a scene from the title screen.
+// input.js — mouse and keyboard. A click on a panel is translated to
+// scene coordinates and handed to the world; keys are H hint, M mute,
+// R restart, Enter to start or move on, 1/2/3 to pick a scene from the
+// title screen, Esc back to the title.
+//
+// Clicks are positioned from the canvas bounding box, so they stay right
+// whatever the window size or device pixel ratio is.
 import { locate } from './render.js';
-import { SCREEN_DONE, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN, advance, clickAt, startGame, startScene, toTitle, useHint } from './world.js';
-import { isMuted, playClick, setMuted, unlockAudio } from './audio.js';
+import { audio } from './audio.js';
 
-export function bindInput(canvas, world, getNow) {
-  canvas.addEventListener('pointerdown', (event) => {
-    unlockAudio();
+export function attachInput({ world, canvas, renderer, onAdvance }) {
+  const now = () => performance.now();
+
+  function handleClick(clientX, clientY) {
+    if (world.screen !== 'play') return;
     const rect = canvas.getBoundingClientRect();
-    const hit = locate(rect.width, rect.height, event.clientX - rect.left, event.clientY - rect.top);
+    const hit = locate(
+      rect.width,
+      rect.height,
+      clientX - rect.left,
+      clientY - rect.top,
+    );
     if (!hit) return;
-    const now = getNow();
-    clickAt(world, hit.panel, hit.x, hit.y, now);
+    audio.unlock();
+    const result = world.clickAt(hit.x, hit.y, now());
+    if (result === 'find') audio.find(world.streak);
+    else if (result === 'miss') audio.miss();
+  }
+
+  canvas.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    handleClick(event.clientX, event.clientY);
   });
 
-  window.addEventListener('keydown', (event) => {
-    const now = getNow();
+  function handleKey(event) {
     const key = event.key.toLowerCase();
-    if (key === 'm') {
-      setMuted(!isMuted());
-      const muteBtn = document.getElementById('btn-mute');
-      if (muteBtn) muteBtn.textContent = isMuted() ? 'Sound: off' : 'Sound: on';
-      return;
+    const t = now();
+    if (key === 'enter') {
+      audio.unlock();
+      if (world.screen === 'title') world.startGame(t);
+      else if (world.screen === 'cleared') world.advance(t);
+      else if (world.screen === 'win') world.startGame(t);
+      else if (world.screen === 'timeup') world.restartScene(t);
+      if (onAdvance) onAdvance();
+    } else if (key === 'h') {
+      if (world.useHint(t) !== null) audio.hint();
+    } else if (key === 'm') {
+      const muted = audio.toggleMute();
+      const btn = document.getElementById('btn-mute');
+      if (btn) btn.textContent = muted ? 'Sound: off' : 'Sound: on';
+    } else if (key === 'r') {
+      if (world.screen === 'play' || world.screen === 'timeup') world.restartScene(t);
+    } else if (key === 'escape') {
+      if (world.screen !== 'title') world.toTitle(t);
+    } else if (['1', '2', '3'].includes(key) && world.screen === 'title') {
+      world.startGame(t);
+      world.startScene(Number(key) - 1, t);
     }
-    if (world.screen === SCREEN_TITLE) {
-      if (key === 'enter' || key === ' ') {
-        event.preventDefault();
-        unlockAudio();
-        playClick();
-        startGame(world, now);
-      } else if (key === '1' || key === '2' || key === '3') {
-        unlockAudio();
-        startGame(world, now);
-        // Jump straight to the picked scene (1-based key).
-        startScene(world, Number.parseInt(key, 10) - 1, now);
-      }
-      return;
-    }
-    if (world.screen === SCREEN_PLAY) {
-      if (key === 'h') useHint(world, now);
-      else if (key === 'r') startScene(world, world.sceneIndex, now);
-      else if (key === 'escape') toTitle(world);
-      return;
-    }
-    if (world.screen === SCREEN_WIN || world.screen === SCREEN_OVER || world.screen === SCREEN_DONE) {
-      if (key === 'enter' || key === ' ') {
-        event.preventDefault();
-        unlockAudio();
-        playClick();
-        if (world.screen === SCREEN_WIN) advance(world, now);
-        else if (world.screen === SCREEN_OVER) startScene(world, world.sceneIndex, now);
-        else startGame(world, now);
-      } else if (key === 'r') {
-        if (world.screen === SCREEN_OVER) startScene(world, world.sceneIndex, now);
-        else startGame(world, now);
-      } else if (key === 'escape') toTitle(world);
-    }
-  });
+  }
+  window.addEventListener('keydown', handleKey);
 
+  // The HUD buttons do the same things as the keys.
   const hintBtn = document.getElementById('btn-hint');
   if (hintBtn) {
     hintBtn.addEventListener('click', () => {
-      unlockAudio();
-      useHint(world, getNow());
-    });
-  }
-  const muteBtn = document.getElementById('btn-mute');
-  if (muteBtn) {
-    muteBtn.addEventListener('click', () => {
-      unlockAudio();
-      setMuted(!isMuted());
-      muteBtn.textContent = isMuted() ? 'Sound: off' : 'Sound: on';
+      audio.unlock();
+      if (world.useHint(now()) !== null) audio.hint();
     });
   }
   const restartBtn = document.getElementById('btn-restart');
   if (restartBtn) {
     restartBtn.addEventListener('click', () => {
-      unlockAudio();
-      playClick();
-      if (world.screen === SCREEN_PLAY) startScene(world, world.sceneIndex, getNow());
-      else startGame(world, getNow());
+      if (world.screen === 'play' || world.screen === 'timeup') world.restartScene(now());
     });
   }
+  const muteBtn = document.getElementById('btn-mute');
+  if (muteBtn) {
+    muteBtn.addEventListener('click', () => {
+      const muted = audio.toggleMute();
+      muteBtn.textContent = muted ? 'Sound: off' : 'Sound: on';
+    });
+  }
+
+  return { handleClick, handleKey };
 }

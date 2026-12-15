@@ -1,890 +1,511 @@
-// scenes.js — the three original scenes, each drawn entirely in code on a
-// canvas. A scene's draw(ctx, variant, rng, t) paints one panel; variant 0
-// is the left picture, variant 1 the right picture, and the differences are
-// the small conditional branches inside each draw. A difference that moves
-// an object (butterfly, bird, cat) carries an `alt` position: where the
-// object sits in the right picture.
+// scenes.js — the three original scenes, each drawn entirely in code on
+// a canvas. A scene's draw(ctx, variant, rng, t) paints one panel:
+// variant 0 is the left picture, variant 1 the right picture, and the
+// differences are the small conditional branches inside each draw — the
+// right picture is the same scene with a few things changed, never a
+// pasted-on overlay.
 //
-// All coordinates are scene space (600 x 400, see config.js). Decoration
-// that uses rng is re-seeded on every frame from the scene seed, so it never
-// shimmers; only `t` (seconds) animates anything.
-import { mulberry32 } from './random.js';
+// A difference entry is { x, y, r, label } in scene coordinates. A
+// difference that moves an object (butterfly, cat) also carries
+// alt: { x, y } — the object's position in the right picture — and the
+// click test accepts either spot.
+import { CONFIG } from './config.js';
+import { makeRng } from './random.js';
 
-// ---- small drawing helpers -------------------------------------------------
+// ---- small drawing helpers ------------------------------------------------
 
-function rr(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function circle(ctx, x, y, r) {
+function circle(ctx, x, y, r, fill) {
+  ctx.fillStyle = fill;
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
 }
 
-function ellipse(ctx, x, y, rx, ry) {
+function ellipse(ctx, x, y, rx, ry, fill) {
+  ctx.fillStyle = fill;
   ctx.beginPath();
   ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
 }
 
-function poly(ctx, points) {
+function rr(ctx, x, y, w, h, r, fill) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  ctx.fill();
+}
+
+function poly(ctx, points, fill) {
+  ctx.fillStyle = fill;
   ctx.beginPath();
   ctx.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i][0], points[i][1]);
   ctx.closePath();
-}
-
-function fill(ctx, color) {
-  ctx.fillStyle = color;
   ctx.fill();
 }
 
-function stroke(ctx, color, width) {
+function line(ctx, x1, y1, x2, y2, color, width) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
   ctx.stroke();
 }
 
-// A sitting cat, facing left, drawn at (x, y) = centre of the body.
-// tailUp: true curls the tail up beside the body, false lets it lie flat.
-function drawCat(ctx, x, y, color, tailUp, scale = 1) {
+function star(ctx, x, y, r, fill) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  for (let i = 0; i < 5; i += 1) {
+    const a = (-Math.PI / 2) + (i * 2 * Math.PI) / 5;
+    const a2 = a + Math.PI / 5;
+    ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    ctx.lineTo(x + Math.cos(a2) * (r * 0.45), y + Math.sin(a2) * (r * 0.45));
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+// A sitting cat, drawn from circles and curves. tailUp flips the tail
+// between pointing up (left picture) and drooping down (right picture).
+function drawCat(ctx, x, y, scale, tailUp, coat, belly) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
   // Tail.
-  ctx.beginPath();
-  ctx.moveTo(20, 8);
-  if (tailUp) {
-    ctx.quadraticCurveTo(44, 4, 42, -26);
-    ctx.quadraticCurveTo(41, -38, 32, -36);
-  } else {
-    ctx.quadraticCurveTo(46, 16, 52, 26);
-    ctx.quadraticCurveTo(56, 32, 48, 34);
-  }
+  ctx.strokeStyle = coat;
   ctx.lineWidth = 9;
   ctx.lineCap = 'round';
-  stroke(ctx, color, 9);
-  // Body.
-  ellipse(ctx, 0, 0, 24, 30);
-  fill(ctx, color);
-  // Chest patch.
-  ellipse(ctx, -8, 8, 13, 18);
-  fill(ctx, '#fff7ec');
-  // Head.
-  circle(ctx, -6, -32, 19);
-  fill(ctx, color);
+  ctx.beginPath();
+  if (tailUp) {
+    ctx.moveTo(-26, 8);
+    ctx.quadraticCurveTo(-52, 2, -48, -30);
+  } else {
+    ctx.moveTo(-26, 8);
+    ctx.quadraticCurveTo(-50, 14, -44, 34);
+  }
+  ctx.stroke();
+  // Body and head.
+  ellipse(ctx, 0, 0, 34, 28, coat);
+  ellipse(ctx, 0, 10, 24, 16, belly);
+  circle(ctx, 24, -26, 20, coat);
   // Ears.
-  poly(ctx, [[-20, -44], [-24, -62], [-10, -48]]);
-  fill(ctx, color);
-  poly(ctx, [[6, -46], [10, -63], [18, -44]]);
-  fill(ctx, color);
-  poly(ctx, [[-18, -46], [-20, -56], [-12, -47]]);
-  fill(ctx, '#f3b8c6');
-  poly(ctx, [[8, -47], [10, -57], [15, -46]]);
-  fill(ctx, '#f3b8c6');
-  // Stripes on the back.
-  ctx.lineWidth = 3;
-  stroke(ctx, 'rgba(0,0,0,0.18)', 3);
+  poly(ctx, [[10, -38], [16, -58], [26, -40]], coat);
+  poly(ctx, [[28, -40], [36, -58], [42, -38]], coat);
+  poly(ctx, [[14, -40], [17, -52], [23, -41]], '#f2a0a8');
+  poly(ctx, [[31, -41], [35, -52], [39, -40]], '#f2a0a8');
+  // Face: closed happy eyes, nose, whiskers.
+  ctx.strokeStyle = '#2d2118';
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(-14, -22);
-  ctx.lineTo(-4, -22);
-  ctx.moveTo(-12, -12);
-  ctx.lineTo(-2, -12);
-  ctx.moveTo(-10, -2);
-  ctx.lineTo(0, -2);
+  ctx.arc(16, -28, 4, Math.PI * 1.15, Math.PI * 1.85);
   ctx.stroke();
-  // Face.
-  circle(ctx, -13, -34, 2.4);
-  fill(ctx, '#22201c');
-  circle(ctx, 1, -34, 2.4);
-  fill(ctx, '#22201c');
-  poly(ctx, [[-8, -27], [-4, -27], [-6, -24]]);
-  fill(ctx, '#e58a9b');
-  // Whiskers.
-  ctx.lineWidth = 1.2;
-  stroke(ctx, 'rgba(60,45,30,0.55)', 1.2);
   ctx.beginPath();
-  ctx.moveTo(-18, -28);
-  ctx.lineTo(-32, -31);
-  ctx.moveTo(-18, -25);
-  ctx.lineTo(-32, -23);
-  ctx.moveTo(4, -28);
-  ctx.lineTo(16, -31);
-  ctx.moveTo(4, -25);
-  ctx.lineTo(16, -23);
+  ctx.arc(32, -28, 4, Math.PI * 1.15, Math.PI * 1.85);
   ctx.stroke();
+  poly(ctx, [[22, -20], [26, -20], [24, -16]], '#d96a7b');
+  line(ctx, 8, -18, -6, -22, '#2d2118', 1.5);
+  line(ctx, 8, -15, -6, -14, '#2d2118', 1.5);
+  line(ctx, 40, -18, 54, -22, '#2d2118', 1.5);
+  line(ctx, 40, -15, 54, -14, '#2d2118', 1.5);
   ctx.restore();
 }
 
-// A little teapot at (x, y) = centre of the body.
-function drawTeapot(ctx, x, y, bodyColor, scale = 1) {
+// A paper lantern: round body, ribs, tassel.
+function drawLantern(ctx, x, y, r, body, glow) {
+  if (glow) {
+    const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r * 1.7);
+    g.addColorStop(0, 'rgba(255, 210, 90, 0.35)');
+    g.addColorStop(1, 'rgba(255, 210, 90, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r * 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  circle(ctx, x, y, r, body);
+  ctx.strokeStyle = 'rgba(90, 20, 20, 0.55)';
+  ctx.lineWidth = 2;
+  for (const dx of [-r * 0.55, 0, r * 0.55]) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, Math.abs(dx) + 3, r, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  rr(ctx, x - 8, y - r - 6, 16, 7, 2, '#8e2f24');
+  line(ctx, x, y + r, x, y + r + 14, '#f2c230', 3);
+  circle(ctx, x, y + r + 18, 4, '#f2c230');
+}
+
+// A butterfly with two wing pairs, flapping gently with time t.
+function drawButterfly(ctx, x, y, flap, wing, body) {
+  const open = 0.55 + 0.45 * Math.sin(flap);
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(scale, scale);
-  // Spout.
+  ctx.fillStyle = wing;
   ctx.beginPath();
-  ctx.moveTo(-26, -4);
-  ctx.quadraticCurveTo(-44, -10, -46, -26);
-  ctx.quadraticCurveTo(-38, -22, -30, -12);
-  ctx.closePath();
-  fill(ctx, bodyColor);
-  // Handle.
-  ctx.beginPath();
-  ctx.arc(26, -2, 13, -Math.PI * 0.55, Math.PI * 0.55);
-  ctx.lineWidth = 7;
-  stroke(ctx, bodyColor, 7);
-  // Body.
-  ellipse(ctx, 0, 0, 32, 23);
-  fill(ctx, bodyColor);
-  ellipse(ctx, -6, -6, 22, 13);
-  fill(ctx, 'rgba(255,255,255,0.25)');
-  // Lid + knob.
-  ellipse(ctx, 0, -20, 16, 6);
-  fill(ctx, bodyColor);
-  circle(ctx, 0, -26, 4.5);
-  fill(ctx, '#d9a441');
-  ctx.restore();
-}
-
-// Steam: `count` soft puffs rising above (x, y), bobbing with time t.
-function drawSteam(ctx, x, y, count, t) {
-  ctx.save();
-  for (let i = 0; i < count; i += 1) {
-    const bob = Math.sin(t * 1.6 + i * 1.9) * 3;
-    const alpha = 0.5 - i * 0.1;
-    circle(ctx, x - 8 + i * 9, y - i * 13 + bob, 7 - i * 1.2);
-    ctx.fillStyle = `rgba(255,255,255,${Math.max(alpha, 0.12)})`;
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-// ---- Scene 1: Morning at the Cat Café --------------------------------------
-// 7 differences: cat tail, clock hands, wall picture, teapot steam,
-// middle jam jar, book stack, blue cup.
-function drawCafe(ctx, variant, rng, t) {
-  const v = variant === 1;
-  // Wall and floor.
-  ctx.fillStyle = '#f6e7ce';
-  ctx.fillRect(0, 0, 600, 320);
-  ctx.fillStyle = '#c98f5f';
-  ctx.fillRect(0, 320, 600, 80);
-  ctx.strokeStyle = 'rgba(120,70,30,0.35)';
-  ctx.lineWidth = 2;
-  for (let x = 40; x < 600; x += 90) {
-    ctx.beginPath();
-    ctx.moveTo(x, 320);
-    ctx.lineTo(x - 14, 400);
-    ctx.stroke();
-  }
-  ctx.fillStyle = '#a9764a';
-  ctx.fillRect(0, 312, 600, 8);
-  // Rug.
-  ellipse(ctx, 300, 372, 185, 20);
-  fill(ctx, '#b65c4d');
-  ellipse(ctx, 300, 372, 150, 14);
-  fill(ctx, '#e8b4a0');
-  ellipse(ctx, 300, 372, 105, 9);
-  fill(ctx, '#b65c4d');
-
-  // Window with sky, sun and clouds.
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(30, 22, 226, 184);
-  const sky = ctx.createLinearGradient(0, 30, 0, 198);
-  sky.addColorStop(0, '#a8d8f0');
-  sky.addColorStop(1, '#e8f6ff');
-  ctx.fillStyle = sky;
-  ctx.fillRect(40, 32, 206, 164);
-  // Sun.
-  circle(ctx, 200, 72, 26);
-  fill(ctx, '#ffd23f');
-  ctx.strokeStyle = '#f2b705';
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(200 + Math.cos(a) * 32, 72 + Math.sin(a) * 32);
-    ctx.lineTo(200 + Math.cos(a) * 42, 72 + Math.sin(a) * 42);
-    ctx.stroke();
-  }
-  // Clouds.
-  ctx.fillStyle = 'rgba(255,255,255,0.95)';
-  ellipse(ctx, 95, 80, 34, 13);
-  ellipse(ctx, 112, 72, 26, 12);
-  ellipse(ctx, 150, 150, 30, 11);
-  ellipse(ctx, 166, 143, 22, 10);
-  // Window cross bars and sill.
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(140, 32, 8, 164);
-  ctx.fillRect(40, 108, 206, 8);
-  ctx.fillStyle = '#e8dcc8';
-  ctx.fillRect(24, 200, 238, 12);
-
-  // Shelf with jam jars.
-  ctx.fillStyle = '#8a5a34';
-  ctx.fillRect(296, 62, 268, 10);
-  const jarColors = ['#c0392b', v ? '#7fb069' : '#c0392b', '#e67e22'];
-  for (let i = 0; i < 3; i += 1) {
-    const jx = 322 + i * 82;
-    rr(ctx, jx, 18, 46, 44, 8);
-    fill(ctx, jarColors[i]);
-    rr(ctx, jx + 4, 26, 38, 26, 6);
-    fill(ctx, 'rgba(255,255,255,0.28)');
-    ctx.fillStyle = '#d9a441';
-    ctx.fillRect(jx + 2, 12, 42, 9);
-    circle(ctx, jx + 23, 40, 5);
-    fill(ctx, 'rgba(255,255,255,0.5)');
-  }
-  // Hanging plant, top right.
-  ctx.strokeStyle = '#6d8f4e';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(548, 0);
-  ctx.lineTo(548, 26);
-  ctx.stroke();
-  ctx.fillStyle = '#b65c4d';
-  poly(ctx, [[530, 26], [566, 26], [560, 44], [536, 44]]);
+  ctx.ellipse(-7, -6, 11 * open + 3, 9, -0.5, 0, Math.PI * 2);
+  ctx.ellipse(-7, 7, 8 * open + 2, 6, 0.5, 0, Math.PI * 2);
+  ctx.ellipse(7, -6, 11 * open + 3, 9, 0.5, 0, Math.PI * 2);
+  ctx.ellipse(7, 7, 8 * open + 2, 6, -0.5, 0, Math.PI * 2);
   ctx.fill();
-  for (let i = 0; i < 4; i += 1) {
-    const px = 536 + i * 7;
-    ctx.beginPath();
-    ctx.moveTo(548, 44);
-    ctx.quadraticCurveTo(px - 8, 62 + i * 4, px - 14, 76 + i * 5);
-    ctx.lineWidth = 2;
-    stroke(ctx, '#6d8f4e', 2);
-    ellipse(ctx, px - 14, 76 + i * 5, 7, 4);
-    fill(ctx, '#7fae5a');
-  }
-
-  // Framed picture: a cat portrait, or a fish in the right picture.
-  ctx.fillStyle = '#7a4a26';
-  ctx.fillRect(318, 98, 104, 74);
-  ctx.fillStyle = '#fdf3dd';
-  ctx.fillRect(326, 106, 88, 58);
-  if (!v) {
-    circle(ctx, 370, 138, 20);
-    fill(ctx, '#e8963c');
-    poly(ctx, [[354, 122], [350, 108], [362, 118]]);
-    fill(ctx, '#e8963c');
-    poly(ctx, [[384, 120], [390, 107], [394, 121]]);
-    fill(ctx, '#e8963c');
-    circle(ctx, 362, 134, 2.6);
-    fill(ctx, '#22201c');
-    circle(ctx, 378, 134, 2.6);
-    fill(ctx, '#22201c');
-    poly(ctx, [[368, 142], [372, 142], [370, 146]]);
-    fill(ctx, '#e58a9b');
-  } else {
-    ellipse(ctx, 370, 136, 26, 13);
-    fill(ctx, '#4a90d9');
-    poly(ctx, [[394, 136], [408, 124], [408, 148]]);
-    fill(ctx, '#4a90d9');
-    circle(ctx, 352, 133, 3);
-    fill(ctx, '#22201c');
-    ctx.beginPath();
-    ctx.arc(370, 136, 13, -Math.PI * 0.4, Math.PI * 0.4);
-    ctx.lineWidth = 2;
-    stroke(ctx, '#2c6aa8', 2);
-  }
-
-  // Wall clock: 9:00 on the left, 4:30 on the right.
-  circle(ctx, 505, 128, 27);
-  fill(ctx, '#fffdf6');
-  ctx.lineWidth = 4;
-  stroke(ctx, '#5a3a22', 4);
-  ctx.fillStyle = '#3a2c1e';
-  for (let i = 0; i < 12; i += 1) {
-    const a = (i / 12) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.arc(505 + Math.cos(a) * 21, 128 + Math.sin(a) * 21, 1.6, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  stroke(ctx, '#3a2c1e', 3);
-  ctx.beginPath();
-  ctx.moveTo(505, 128);
-  if (!v) {
-    ctx.lineTo(489, 128); // hour hand to 9
-    ctx.moveTo(505, 128);
-    ctx.lineTo(505, 109); // minute hand to 12
-  } else {
-    ctx.lineTo(516, 141); // hour hand between 4 and 5
-    ctx.moveTo(505, 128);
-    ctx.lineTo(505, 147); // minute hand to 6
-  }
-  ctx.stroke();
-  circle(ctx, 505, 128, 3);
-  fill(ctx, '#c0392b');
-
-  // Table.
-  ctx.fillStyle = '#a06a3b';
-  ctx.fillRect(36, 252, 528, 16);
-  ctx.fillStyle = '#8a5a34';
-  ctx.fillRect(60, 268, 14, 52);
-  ctx.fillRect(526, 268, 14, 52);
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillRect(36, 252, 528, 4);
-
-  // Teapot with steam (3 puffs left, 1 puff right).
-  drawTeapot(ctx, 150, 232, '#5b8c5a');
-  drawSteam(ctx, 132, 196, v ? 1 : 3, t);
-  // Cups: the left cup is blue, or yellow on the right.
-  ellipse(ctx, 265, 268, 26, 5);
-  fill(ctx, '#e8dcc8');
-  rr(ctx, 248, 238, 34, 28, 6);
-  fill(ctx, v ? '#f2c230' : '#3b82f6');
-  ctx.beginPath();
-  ctx.arc(284, 252, 9, -Math.PI * 0.5, Math.PI * 0.5);
-  ctx.lineWidth = 5;
-  stroke(ctx, v ? '#f2c230' : '#3b82f6', 5);
-  ellipse(ctx, 330, 268, 26, 5);
-  fill(ctx, '#e8dcc8');
-  rr(ctx, 313, 240, 34, 26, 6);
-  fill(ctx, '#e58a9b');
-  ctx.beginPath();
-  ctx.arc(349, 253, 8, -Math.PI * 0.5, Math.PI * 0.5);
-  ctx.lineWidth = 5;
-  stroke(ctx, '#e58a9b', 5);
-  // Cake slice on a plate.
-  ellipse(ctx, 425, 266, 28, 6);
-  fill(ctx, '#e8dcc8');
-  poly(ctx, [[408, 262], [442, 262], [436, 238], [414, 238]]);
-  fill(ctx, '#f3d9a4');
-  poly(ctx, [[408, 262], [442, 262], [439, 250], [411, 250]]);
-  fill(ctx, '#d94f6a');
-  circle(ctx, 425, 234, 4);
-  fill(ctx, '#c0392b');
-
-  // The cat, sitting on the table's right end.
-  drawCat(ctx, 500, 232, '#e8963c', !v, 0.92);
-
-  // Stack of books on the floor: 3 on the left, 2 on the right.
-  const bookColors = ['#c0392b', '#3b82f6', '#7fb069'];
-  const bookCount = v ? 2 : 3;
-  for (let i = 0; i < bookCount; i += 1) {
-    const by = 384 - i * 15;
-    ctx.fillStyle = bookColors[i];
-    ctx.fillRect(66, by - 13, 82, 13);
-    ctx.fillStyle = '#fdf3dd';
-    ctx.fillRect(66, by - 10, 6, 7);
-  }
-  // A pencil leaning on the books.
-  ctx.save();
-  ctx.translate(158, 350);
-  ctx.rotate(0.5);
-  ctx.fillStyle = '#f2c230';
-  ctx.fillRect(-4, -22, 8, 44);
+  ellipse(ctx, 0, 0, 2.5, 8, body);
   ctx.restore();
-
-  // A tiny mouse peeking from behind the table leg (same in both pictures).
-  ellipse(ctx, 52, 316, 10, 7);
-  fill(ctx, '#9a8f80');
-  circle(ctx, 62, 310, 6);
-  fill(ctx, '#9a8f80');
-  circle(ctx, 58, 304, 2.6);
-  fill(ctx, '#9a8f80');
 }
+
+// ---- Scene 1: Morning at the Cat Café (7 differences) --------------------
 
 const CAFE_DIFFS = [
-  { x: 545, y: 232, r: 30, label: "the cat's tail" },
-  { x: 505, y: 128, r: 30, label: 'the clock hands' },
-  { x: 370, y: 135, r: 34, label: 'the picture on the wall' },
-  { x: 140, y: 182, r: 26, label: 'the teapot steam' },
-  { x: 410, y: 40, r: 24, label: 'the middle jam jar' },
-  { x: 107, y: 356, r: 32, label: 'the stack of books' },
-  { x: 265, y: 252, r: 24, label: 'the blue cup' },
+  { x: 545, y: 232, r: 26, label: "the cat's tail" },
+  { x: 120, y: 70, r: 24, label: 'the clock hands' },
+  { x: 300, y: 150, r: 22, label: 'the jam jar' },
+  { x: 480, y: 60, r: 24, label: 'the hanging plant' },
+  { x: 205, y: 300, r: 22, label: 'the coffee cup' },
+  { x: 90, y: 120, r: 24, label: 'the window cloud' },
+  { x: 300, y: 372, r: 24, label: 'the rug stripe' },
 ];
 
-// ---- Scene 2: Garden Tea Party ---------------------------------------------
-// 8 differences: butterfly perch, bunting flag, bird perch, apples,
-// flowers, sun sunglasses, teapot steam, bee.
-function drawGarden(ctx, variant, rng, t) {
-  const v = variant === 1;
-  // Sky and sun.
-  const sky = ctx.createLinearGradient(0, 0, 0, 310);
-  sky.addColorStop(0, '#a8d8f0');
-  sky.addColorStop(1, '#eaf7ff');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, 600, 310);
-  circle(ctx, 520, 62, 30);
-  fill(ctx, '#ffd23f');
-  ctx.strokeStyle = '#f2b705';
-  ctx.lineWidth = 3;
+function drawCafe(ctx, variant, rng) {
+  const W = CONFIG.sceneWidth;
+  const H = CONFIG.sceneHeight;
+  // Wall and floor.
+  ctx.fillStyle = '#f7e3c2';
+  ctx.fillRect(0, 0, W, 280);
+  ctx.fillStyle = '#c98f5f';
+  ctx.fillRect(0, 280, W, 8);
+  ctx.fillStyle = '#8a5a34';
+  ctx.fillRect(0, 288, W, H - 288);
+  // Wallpaper dots (seeded).
+  ctx.fillStyle = 'rgba(201, 143, 95, 0.35)';
+  for (let i = 0; i < 40; i += 1) {
+    circle(ctx, rng.range(10, W - 10), rng.range(10, 260), 3, 'rgba(201, 143, 95, 0.35)');
+  }
+  // Window with sky, sun and clouds.
+  rr(ctx, 40, 40, 180, 150, 10, '#7ec8e3');
+  ctx.fillStyle = '#fff3c4';
+  ctx.fillRect(48, 48, 164, 134);
+  ctx.fillStyle = '#7ec8e3';
+  ctx.fillRect(48, 48, 164, 134);
+  circle(ctx, 180, 80, 22, '#ffd23f');
   for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2 + 0.2;
-    ctx.beginPath();
-    ctx.moveTo(520 + Math.cos(a) * 36, 62 + Math.sin(a) * 36);
-    ctx.lineTo(520 + Math.cos(a) * 46, 62 + Math.sin(a) * 46);
-    ctx.stroke();
+    const a = (i / 8) * Math.PI * 2;
+    line(ctx, 180, 80, 180 + Math.cos(a) * 32, 80 + Math.sin(a) * 32, '#ffd23f', 3);
   }
-  if (!v) {
-    // Sunglasses on the sun.
-    rr(ctx, 498, 52, 18, 11, 4);
-    fill(ctx, '#22201c');
-    rr(ctx, 524, 52, 18, 11, 4);
-    fill(ctx, '#22201c');
-    ctx.beginPath();
-    ctx.moveTo(516, 57);
-    ctx.lineTo(524, 57);
-    ctx.lineWidth = 2.5;
-    stroke(ctx, '#22201c', 2.5);
+  // Clouds: the small one vanishes in the right picture.
+  ellipse(ctx, 90, 120, 30, 12, '#ffffff');
+  ellipse(ctx, 105, 112, 22, 11, '#ffffff');
+  if (variant === 0) {
+    ellipse(ctx, 165, 150, 26, 10, '#ffffff');
+    ellipse(ctx, 178, 143, 18, 9, '#ffffff');
   }
-  // Clouds.
-  ctx.fillStyle = 'rgba(255,255,255,0.95)';
-  ellipse(ctx, 120, 60, 36, 13);
-  ellipse(ctx, 140, 52, 26, 11);
-  ellipse(ctx, 300, 110, 30, 11);
-  ellipse(ctx, 318, 103, 22, 9);
-
-  // Bunting across the top: one flag is red, or yellow on the right.
+  // Window frame.
+  ctx.strokeStyle = '#5a3a22';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(40, 40, 180, 150);
+  line(ctx, 130, 40, 130, 190, '#5a3a22', 5);
+  line(ctx, 40, 115, 220, 115, '#5a3a22', 5);
+  // Wall clock: 3 o'clock on the left, half past 3 on the right.
+  circle(ctx, 330, 70, 34, '#fff8e7');
+  ctx.strokeStyle = '#5a3a22';
+  ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.moveTo(0, 12);
-  ctx.quadraticCurveTo(300, 78, 600, 12);
+  ctx.arc(330, 70, 34, 0, Math.PI * 2);
+  ctx.stroke();
+  circle(ctx, 330, 70, 3, '#2d2118');
+  line(ctx, 330, 70, 330 + 18, 70, '#2d2118', 3); // hour hand -> 3
+  if (variant === 0) line(ctx, 330, 70, 330, 70 - 24, '#2d2118', 2); // minute -> 12
+  else line(ctx, 330, 70, 330, 70 + 24, '#2d2118', 2); // minute -> 6
+  // Shelf with jam jars; the middle jar is strawberry red on the left,
+  // gooseberry green on the right.
+  rr(ctx, 250, 132, 170, 10, 4, '#5a3a22');
+  const jarColors = ['#d96a7b', variant === 0 ? '#c0392b' : '#7a9e3f', '#f2a541'];
+  for (let i = 0; i < 3; i += 1) {
+    const jx = 268 + i * 52;
+    rr(ctx, jx, 96, 36, 36, 6, jarColors[i]);
+    rr(ctx, jx + 4, 88, 28, 10, 3, '#8e6a3f');
+    circle(ctx, jx + 18, 114, 7, 'rgba(255,255,255,0.5)');
+  }
+  // Hanging plant: three leaves on the left, two on the right.
+  line(ctx, 480, 20, 480, 44, '#5a3a22', 3);
+  circle(ctx, 480, 52, 16, '#b5651d');
+  ellipse(ctx, 468, 44, 10, 16, '#3d8b4f');
+  ellipse(ctx, 492, 44, 10, 16, '#3d8b4f');
+  if (variant === 0) ellipse(ctx, 480, 34, 9, 15, '#4da85f');
+  // Counter.
+  rr(ctx, 30, 300, 540, 20, 6, '#6b4423');
+  rr(ctx, 30, 320, 540, 60, 4, '#8a5a34');
+  // The cat sits on the counter; its tail points up on the left picture.
+  drawCat(ctx, 520, 272, 1, variant === 0, '#e8a54b', '#fdf0d5');
+  // Coffee cup: cream on the left, teal on the right, steam curls.
+  rr(ctx, 188, 276, 34, 26, 5, variant === 0 ? '#fdf0d5' : '#3fa7a0');
+  ctx.strokeStyle = variant === 0 ? '#fdf0d5' : '#3fa7a0';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(224, 288, 8, -Math.PI / 2, Math.PI / 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(120, 120, 120, 0.6)';
   ctx.lineWidth = 2;
-  stroke(ctx, '#8a5a34', 2);
-  const flagColors = ['#e74c3c', '#f2c230', '#3b82f6', '#7fb069', '#e58a9b', '#e74c3c', '#3b82f6', '#f2c230'];
-  for (let i = 0; i < 8; i += 1) {
-    const fx = 40 + i * 74;
-    const fy = 12 + Math.sin((fx / 600) * Math.PI) * 52;
-    const color = i === 3 ? (v ? '#f2c230' : '#e74c3c') : flagColors[i];
-    poly(ctx, [[fx - 13, fy], [fx + 13, fy], [fx, fy + 24]]);
-    fill(ctx, color);
-  }
-
-  // Tree on the left.
-  ctx.fillStyle = '#7a4a26';
-  ctx.fillRect(66, 150, 26, 160);
   ctx.beginPath();
-  ctx.moveTo(66, 200);
-  ctx.quadraticCurveTo(40, 170, 52, 140);
-  ctx.lineWidth = 12;
-  stroke(ctx, '#7a4a26', 12);
-  circle(ctx, 78, 96, 46);
-  fill(ctx, '#5da24a');
-  circle(ctx, 34, 122, 34);
-  fill(ctx, '#6db35a');
-  circle(ctx, 122, 118, 36);
-  fill(ctx, '#6db35a');
-  circle(ctx, 66, 76, 22);
-  fill(ctx, '#7fbf6a');
-  circle(ctx, 104, 88, 18);
-  fill(ctx, '#7fbf6a');
-
-  // White picket fence on the right.
-  ctx.fillStyle = '#fdfdf6';
-  for (let x = 462; x <= 586; x += 18) {
-    poly(ctx, [[x, 216], [x + 7, 206], [x + 14, 216], [x + 14, 300], [x, 300]]);
-    ctx.fill();
-  }
-  ctx.fillRect(458, 240, 134, 7);
-  ctx.fillRect(458, 272, 134, 7);
-
-  // Grass.
-  ctx.fillStyle = '#7fbf6a';
-  ctx.fillRect(0, 300, 600, 100);
-  ctx.fillStyle = '#6db35a';
-  ctx.fillRect(0, 300, 600, 10);
-  ctx.strokeStyle = 'rgba(60,120,40,0.5)';
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i < 26; i += 1) {
-    const gx = rng() * 600;
-    const gy = 312 + rng() * 78;
-    ctx.beginPath();
-    ctx.moveTo(gx, gy);
-    ctx.lineTo(gx + 3, gy - 8);
-    ctx.stroke();
-  }
-
-  // Flower patch: 5 flowers, or 4 on the right.
-  const flowers = [
-    [52, 356, '#e58a9b'],
-    [96, 368, '#f2c230'],
-    [140, 352, '#e74c3c'],
-    [182, 366, '#b678d8'],
-    [222, 354, '#e58a9b'],
-  ];
-  const flowerCount = v ? 4 : 5;
-  for (let i = 0; i < flowerCount; i += 1) {
-    const [fx, fy, color] = flowers[i];
-    ctx.strokeStyle = '#3f7d33';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(fx, fy + 6);
-    ctx.lineTo(fx, fy + 26);
-    ctx.stroke();
-    for (let p = 0; p < 5; p += 1) {
-      const a = (p / 5) * Math.PI * 2 - Math.PI / 2;
-      circle(ctx, fx + Math.cos(a) * 7, fy + Math.sin(a) * 7, 5);
-      fill(ctx, color);
-    }
-    circle(ctx, fx, fy, 5);
-    fill(ctx, '#ffd23f');
-  }
-
-  // Picnic blanket.
-  ctx.fillStyle = '#c0392b';
-  ctx.fillRect(196, 302, 224, 58);
-  ctx.fillStyle = '#fdf3dd';
-  for (let y = 302; y < 360; y += 16) {
-    for (let x = 196; x < 420; x += 16) {
-      if (((x - 196) / 16 + (y - 302) / 16) % 2 === 0) ctx.fillRect(x, y, 16, 16);
-    }
-  }
-  ctx.strokeStyle = '#8e2f24';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(196, 302, 224, 58);
-
-  // Teapot and cups on the blanket; steam on the left only.
-  drawTeapot(ctx, 300, 292, '#4a90d9', 0.8);
-  if (!v) drawSteam(ctx, 284, 258, 2, t);
-  ellipse(ctx, 352, 316, 20, 4);
-  fill(ctx, '#e8dcc8');
-  rr(ctx, 338, 296, 26, 20, 5);
-  fill(ctx, '#e58a9b');
-  ellipse(ctx, 246, 318, 20, 4);
-  fill(ctx, '#e8dcc8');
-  rr(ctx, 232, 298, 26, 20, 5);
-  fill(ctx, '#f2c230');
-
-  // Basket with apples: 3, or 2 on the right.
-  ctx.fillStyle = '#a9764a';
-  poly(ctx, [[428, 322], [478, 322], [470, 352], [436, 352]]);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(453, 322, 20, Math.PI, 0);
-  ctx.lineWidth = 5;
-  stroke(ctx, '#8a5a34', 5);
-  const appleCount = v ? 2 : 3;
-  const apples = [[440, 312], [458, 306], [470, 314]];
-  for (let i = 0; i < appleCount; i += 1) {
-    circle(ctx, apples[i][0], apples[i][1], 9);
-    fill(ctx, '#d9382b');
-    ctx.beginPath();
-    ctx.moveTo(apples[i][0], apples[i][1] - 9);
-    ctx.lineTo(apples[i][0] + 3, apples[i][1] - 14);
-    ctx.lineWidth = 2;
-    stroke(ctx, '#3f7d33', 2);
-  }
-
-  // Butterfly: on a flower on the left, on the teapot on the right.
-  const bx = v ? 300 : 118;
-  const by = v ? 268 : 348;
-  const flap = Math.sin(t * 9) * 0.35 + 0.65;
-  ctx.save();
-  ctx.translate(bx, by);
-  ctx.scale(flap, 1);
-  ellipse(ctx, -7, -4, 9, 6);
-  fill(ctx, '#b678d8');
-  ellipse(ctx, 7, -4, 9, 6);
-  fill(ctx, '#b678d8');
-  ellipse(ctx, -6, 5, 7, 5);
-  fill(ctx, '#9a5cc0');
-  ellipse(ctx, 6, 5, 7, 5);
-  fill(ctx, '#9a5cc0');
-  ctx.restore();
-  ctx.fillStyle = '#3a2c1e';
-  ctx.fillRect(bx - 1.5, by - 8, 3, 16);
-
-  // Bird: on the tree branch on the left, on the fence on the right.
-  const birdX = v ? 520 : 118;
-  const birdY = v ? 204 : 148;
-  ellipse(ctx, birdX, birdY, 13, 9);
-  fill(ctx, '#4a90d9');
-  circle(ctx, birdX + 11, birdY - 7, 7);
-  fill(ctx, '#4a90d9');
-  poly(ctx, [[birdX + 17, birdY - 8], [birdX + 25, birdY - 5], [birdX + 17, birdY - 4]]);
-  fill(ctx, '#f2a541');
-  poly(ctx, [[birdX - 12, birdY + 2], [birdX - 22, birdY - 4], [birdX - 20, birdY + 6]]);
-  fill(ctx, '#2c6aa8');
-  circle(ctx, birdX + 13, birdY - 9, 1.8);
-  fill(ctx, '#22201c');
-
-  // Bee, buzzing near the flowers — only on the left.
-  if (!v) {
-    const beeX = 185 + Math.sin(t * 2.2) * 6;
-    const beeY = 326 + Math.cos(t * 3.1) * 4;
-    ellipse(ctx, beeX, beeY, 9, 6.5);
-    fill(ctx, '#f2c230');
-    ctx.strokeStyle = '#22201c';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(beeX - 2, beeY - 6);
-    ctx.lineTo(beeX - 2, beeY + 6);
-    ctx.moveTo(beeX + 3, beeY - 6);
-    ctx.lineTo(beeX + 3, beeY + 6);
-    ctx.stroke();
-    ellipse(ctx, beeX - 2, beeY - 9, 6, 3.5);
-    fill(ctx, 'rgba(255,255,255,0.75)');
-  }
+  ctx.moveTo(198, 272);
+  ctx.quadraticCurveTo(194, 262, 198, 254);
+  ctx.moveTo(210, 272);
+  ctx.quadraticCurveTo(206, 262, 210, 254);
+  ctx.stroke();
+  // Rug: the middle stripe is crimson on the left, navy on the right.
+  rr(ctx, 180, 352, 240, 36, 8, '#a34a3a');
+  rr(ctx, 190, 360, 220, 8, 4, variant === 0 ? '#e5484d' : '#2f4d8f');
+  rr(ctx, 190, 372, 220, 8, 4, '#f2c230');
 }
+
+// ---- Scene 2: Garden Tea Party (8 differences) ---------------------------
 
 const GARDEN_DIFFS = [
-  { x: 118, y: 348, r: 24, alt: { x: 300, y: 268 }, label: 'the butterfly' },
-  { x: 262, y: 46, r: 20, label: 'the bunting flag' },
-  { x: 118, y: 148, r: 24, alt: { x: 520, y: 204 }, label: 'the little bird' },
-  { x: 453, y: 312, r: 24, label: 'the apples in the basket' },
-  { x: 140, y: 360, r: 30, label: 'the flowers' },
-  { x: 520, y: 62, r: 34, label: "the sun's sunglasses" },
-  { x: 288, y: 258, r: 24, label: 'the teapot steam' },
-  { x: 185, y: 326, r: 20, label: 'the bee' },
+  { x: 470, y: 62, r: 26, label: "the sun's sunglasses" },
+  { x: 170, y: 250, r: 26, label: 'the butterfly', alt: { x: 340, y: 275 } },
+  { x: 300, y: 45, r: 24, label: 'the bunting flag' },
+  { x: 345, y: 262, r: 22, label: 'the teapot steam' },
+  { x: 480, y: 320, r: 24, label: 'the basket apples' },
+  { x: 230, y: 330, r: 22, label: 'the pink flower' },
+  { x: 110, y: 120, r: 24, label: 'the bird on the tree' },
+  { x: 300, y: 352, r: 24, label: 'the blanket stripe' },
 ];
 
-// ---- Scene 3: Lantern Night Market -----------------------------------------
-// 9 differences: moon, lantern, bright star, awning stripe, cat perch,
-// firefly, sign, jars, string-light bulb.
-function drawMarket(ctx, variant, rng, t) {
-  const v = variant === 1;
-  // Night sky and ground.
-  const sky = ctx.createLinearGradient(0, 0, 0, 330);
-  sky.addColorStop(0, '#141c38');
-  sky.addColorStop(1, '#2c3a6b');
+function drawGarden(ctx, variant, rng, t) {
+  const W = CONFIG.sceneWidth;
+  const H = CONFIG.sceneHeight;
+  // Sky and grass.
+  const sky = ctx.createLinearGradient(0, 0, 0, 240);
+  sky.addColorStop(0, '#8fd0f0');
+  sky.addColorStop(1, '#dff3e3');
   ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, 600, 330);
-  // Stars, twinkling with t (seeded positions, stable per frame).
-  for (let i = 0; i < 42; i += 1) {
-    const sx = 20 + rng() * 560;
-    const sy = 12 + rng() * 200;
-    const tw = 0.45 + 0.4 * Math.sin(t * 1.8 + i * 1.7);
-    ctx.fillStyle = `rgba(255,255,220,${tw.toFixed(2)})`;
-    ctx.fillRect(sx, sy, 2.2, 2.2);
+  ctx.fillRect(0, 0, W, 240);
+  ctx.fillStyle = '#7cc46a';
+  ctx.fillRect(0, 240, W, H - 240);
+  ctx.fillStyle = '#6ab45c';
+  for (let i = 0; i < 26; i += 1) {
+    line(ctx, rng.range(0, W), 250, rng.range(0, W), 396, '#6ab45c', 2);
   }
-  // One bright star with sparkle — left picture only.
-  if (!v) {
-    ctx.strokeStyle = '#fff8c9';
+  // Sun: sunglasses on the left picture, bare on the right.
+  circle(ctx, 470, 62, 34, '#ffd23f');
+  circle(ctx, 458, 56, 5, '#2d2118');
+  circle(ctx, 482, 56, 5, '#2d2118');
+  ctx.strokeStyle = '#2d2118';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(470, 72, 10, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.stroke();
+  if (variant === 0) {
+    rr(ctx, 446, 48, 22, 14, 6, '#2d2118');
+    rr(ctx, 472, 48, 22, 14, 6, '#2d2118');
+    line(ctx, 468, 54, 472, 54, '#2d2118', 3);
+  }
+  // Tree on the left.
+  rr(ctx, 88, 150, 22, 100, 6, '#7a4a21');
+  circle(ctx, 100, 120, 52, '#4da85f');
+  circle(ctx, 62, 145, 34, '#3d8b4f');
+  circle(ctx, 140, 145, 34, '#5cbf6e');
+  // A little bird perches on the branch on the left picture only.
+  if (variant === 0) {
+    ellipse(ctx, 110, 118, 12, 8, '#5b8dd9');
+    circle(ctx, 120, 112, 6, '#5b8dd9');
+    poly(ctx, [[125, 112], [132, 114], [125, 116]], '#f2a541');
+  }
+  // Bunting across the top: the middle flag is coral on the left, teal
+  // on the right.
+  ctx.strokeStyle = '#5a3a22';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(20, 18);
+  ctx.quadraticCurveTo(300, 70, 580, 18);
+  ctx.stroke();
+  const flagColors = ['#e5484d', '#f2a541', variant === 0 ? '#e76f51' : '#2a9d8f', '#5b8dd9', '#9b5de5'];
+  for (let i = 0; i < 5; i += 1) {
+    const fx = 90 + i * 105;
+    const fy = 28 + Math.sin((fx / 580) * Math.PI) * 22;
+    poly(ctx, [[fx - 14, fy], [fx + 14, fy], [fx, fy + 26]], flagColors[i]);
+  }
+  // Picnic blanket.
+  rr(ctx, 170, 300, 280, 76, 10, '#fdf0d5');
+  for (let i = 0; i < 4; i += 1) {
+    ctx.fillStyle = i % 2 === 0 ? '#e76f51' : '#fdf0d5';
+    ctx.fillRect(170 + i * 70, 300, 70, 76);
+  }
+  // The blanket's middle stripe is gold on the left, sky blue on the right.
+  ctx.fillStyle = variant === 0 ? '#f2c230' : '#7ec8e3';
+  ctx.fillRect(170, 344, 280, 10);
+  // Teapot on the blanket; steam curls only on the left picture.
+  ellipse(ctx, 340, 300, 34, 22, '#7fb3d5');
+  circle(ctx, 340, 272, 14, '#7fb3d5');
+  rr(ctx, 334, 252, 12, 10, 3, '#5b8dd9');
+  line(ctx, 306, 292, 288, 272, '#5b8dd9', 5);
+  if (variant === 0) {
+    ctx.strokeStyle = 'rgba(150, 150, 150, 0.7)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(120, 56);
-    ctx.lineTo(120, 84);
-    ctx.moveTo(106, 70);
-    ctx.lineTo(134, 70);
-    ctx.stroke();
-    circle(ctx, 120, 70, 4);
-    fill(ctx, '#fff8c9');
-  }
-  // Moon: crescent on the left, full on the right.
-  circle(ctx, 480, 70, 30);
-  fill(ctx, '#fdf6d8');
-  if (!v) {
-    circle(ctx, 492, 62, 26);
-    fill(ctx, '#2c3a6b');
-  } else {
-    circle(ctx, 470, 62, 4);
-    fill(ctx, '#e8dcb0');
-    circle(ctx, 488, 78, 3);
-    fill(ctx, '#e8dcb0');
-    circle(ctx, 476, 84, 2.4);
-    fill(ctx, '#e8dcb0');
-  }
-
-  // String of paper lanterns across the top; the middle one changes colour.
-  ctx.beginPath();
-  ctx.moveTo(0, 18);
-  ctx.quadraticCurveTo(300, 44, 600, 18);
-  ctx.lineWidth = 2;
-  stroke(ctx, '#0e1428', 2);
-  const lanternX = [70, 175, 300, 425, 530];
-  for (let i = 0; i < lanternX.length; i += 1) {
-    const lx = lanternX[i];
-    const ly = 18 + Math.sin((lx / 600) * Math.PI) * 20;
-    ctx.beginPath();
-    ctx.moveTo(lx, ly);
-    ctx.lineTo(lx, ly + 12);
-    ctx.lineWidth = 1.5;
-    stroke(ctx, '#0e1428', 1.5);
-    const color = i === 2 ? (v ? '#3fae6a' : '#e74c3c') : '#e74c3c';
-    ellipse(ctx, lx, ly + 30, 17, 20);
-    fill(ctx, color);
-    ctx.fillStyle = '#f2c230';
-    ctx.fillRect(lx - 8, ly + 8, 16, 4);
-    ctx.fillRect(lx - 8, ly + 48, 16, 4);
-    ctx.fillStyle = 'rgba(255,240,180,0.85)';
-    ctx.fillRect(lx - 2, ly + 20, 4, 20);
-  }
-
-  // String lights: one bulb is lit on the left, dark on the right.
-  ctx.beginPath();
-  ctx.moveTo(50, 118);
-  ctx.quadraticCurveTo(300, 138, 550, 118);
-  ctx.lineWidth = 1.5;
-  stroke(ctx, '#0e1428', 1.5);
-  for (let i = 0; i < 11; i += 1) {
-    const bx = 60 + i * 48;
-    const by = 118 + Math.sin((bx / 600) * Math.PI) * 12 + 8;
-    const lit = !(v && i === 3);
-    if (lit) {
-      const glow = ctx.createRadialGradient(bx, by, 1, bx, by, 14);
-      glow.addColorStop(0, 'rgba(255,220,120,0.9)');
-      glow.addColorStop(1, 'rgba(255,220,120,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(bx - 14, by - 14, 28, 28);
-    }
-    circle(ctx, bx, by, 4.5);
-    fill(ctx, lit ? '#ffd23f' : '#3a4668');
-  }
-
-  // Market stall: posts, striped awning, counter.
-  ctx.fillStyle = '#5a3a22';
-  ctx.fillRect(186, 150, 12, 160);
-  ctx.fillRect(402, 150, 12, 160);
-  // Awning stripes; one stripe is pink, or teal on the right.
-  for (let i = 0; i < 8; i += 1) {
-    const ax = 172 + i * 33;
-    let color = i % 2 === 0 ? '#fdf3dd' : '#c0392b';
-    if (i === 4) color = v ? '#2a9d8f' : '#e58a9b';
-    ctx.fillStyle = color;
-    ctx.fillRect(ax, 148, 33, 38);
-  }
-  // Scalloped awning edge.
-  for (let i = 0; i < 8; i += 1) {
-    const ax = 172 + i * 33;
-    let color = i % 2 === 0 ? '#fdf3dd' : '#c0392b';
-    if (i === 4) color = v ? '#2a9d8f' : '#e58a9b';
-    circle(ctx, ax + 16, 186, 16);
-    ctx.fillStyle = color;
-    ctx.fill();
-  }
-  // Counter.
-  ctx.fillStyle = '#8a5a34';
-  ctx.fillRect(178, 252, 244, 58);
-  ctx.fillStyle = '#a9764a';
-  ctx.fillRect(178, 252, 244, 8);
-  ctx.strokeStyle = 'rgba(60,35,15,0.4)';
-  ctx.lineWidth = 1.5;
-  for (let x = 210; x < 420; x += 32) {
-    ctx.beginPath();
-    ctx.moveTo(x, 260);
-    ctx.lineTo(x, 310);
+    ctx.moveTo(338, 248);
+    ctx.quadraticCurveTo(332, 236, 338, 226);
+    ctx.moveTo(348, 248);
+    ctx.quadraticCurveTo(342, 236, 348, 226);
     ctx.stroke();
   }
-  // Jars on the counter: 3, or 2 on the right.
-  const jarCount = v ? 2 : 3;
-  const jarX = [222, 282, 342];
-  for (let i = 0; i < jarCount; i += 1) {
-    rr(ctx, jarX[i], 214, 34, 38, 7);
-    fill(ctx, ['#e8b4a0', '#a8d8a0', '#f2d38a'][i]);
-    ctx.fillStyle = '#5a3a22';
-    ctx.fillRect(jarX[i] + 2, 208, 30, 8);
-    circle(ctx, jarX[i] + 17, 232, 5);
-    fill(ctx, 'rgba(255,255,255,0.5)');
-  }
-
-  // Hanging sign: a fish on the left, a star on the right.
-  ctx.beginPath();
-  ctx.moveTo(452, 148);
-  ctx.lineTo(452, 168);
-  ctx.moveTo(498, 148);
-  ctx.lineTo(498, 168);
-  ctx.lineWidth = 2;
-  stroke(ctx, '#d9c9a8', 2);
-  rr(ctx, 440, 166, 70, 46, 6);
-  fill(ctx, '#d9c9a8');
+  // Cup beside the teapot.
+  rr(ctx, 268, 292, 26, 18, 4, '#fff');
+  ctx.strokeStyle = '#5b8dd9';
   ctx.lineWidth = 3;
-  stroke(ctx, '#5a3a22', 3);
-  if (!v) {
-    ellipse(ctx, 475, 190, 16, 9);
-    fill(ctx, '#e07840');
-    poly(ctx, [[490, 190], [500, 182], [500, 198]]);
-    fill(ctx, '#e07840');
-    circle(ctx, 462, 188, 2);
-    fill(ctx, '#22201c');
-  } else {
-    ctx.beginPath();
-    for (let i = 0; i < 10; i += 1) {
-      const a = -Math.PI / 2 + (i / 10) * Math.PI * 2;
-      const r = i % 2 === 0 ? 13 : 5.5;
-      const px = 475 + Math.cos(a) * r;
-      const py = 190 + Math.sin(a) * r;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+  ctx.beginPath();
+  ctx.arc(296, 300, 6, -Math.PI / 2, Math.PI / 2);
+  ctx.stroke();
+  // Basket with apples: three on the left, two on the right.
+  rr(ctx, 452, 318, 62, 34, 6, '#b5651d');
+  for (let i = 0; i < 3; i += 1) line(ctx, 456 + i * 20, 320, 456 + i * 20, 350, '#8a4a12', 2);
+  circle(ctx, 470, 312, 9, '#e5484d');
+  circle(ctx, 492, 312, 9, '#e5484d');
+  if (variant === 0) circle(ctx, 481, 302, 9, '#e5484d');
+  // Flowers: the one at (230, 330) is pink on the left, yellow on the right.
+  const flowers = [
+    [140, 330, '#e76f51'], [230, 330, variant === 0 ? '#f27bb1' : '#ffd23f'],
+    [420, 350, '#9b5de5'], [520, 350, '#f27bb1'], [90, 360, '#ffd23f'],
+  ];
+  for (const [fx, fy, fc] of flowers) {
+    for (let p = 0; p < 5; p += 1) {
+      const a = (p / 5) * Math.PI * 2;
+      circle(ctx, fx + Math.cos(a) * 8, fy + Math.sin(a) * 8, 5, fc);
     }
-    ctx.closePath();
-    fill(ctx, '#f2a541');
+    circle(ctx, fx, fy, 5, '#fff3c4');
   }
-
-  // The cat: on the counter on the left, under it on the right.
-  if (!v) drawCat(ctx, 388, 224, '#3a3f4a', true, 0.85);
-  else drawCat(ctx, 388, 322, '#3a3f4a', false, 0.85);
-
-  // Firefly near the stall — left picture only, pulsing with t.
-  if (!v) {
-    const glow = 0.5 + 0.4 * Math.sin(t * 3);
-    const g = ctx.createRadialGradient(250, 322, 1, 250, 322, 16);
-    g.addColorStop(0, `rgba(190,255,120,${glow.toFixed(2)})`);
-    g.addColorStop(1, 'rgba(190,255,120,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(234, 306, 32, 32);
-    circle(ctx, 250, 322, 3);
-    fill(ctx, '#d8ff9a');
-  }
-
-  // Cobble ground.
-  ctx.fillStyle = '#232c4a';
-  ctx.fillRect(0, 330, 600, 70);
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
-  for (let i = 0; i < 18; i += 1) {
-    const cx = rng() * 600;
-    const cy = 336 + rng() * 58;
-    ellipse(ctx, cx, cy, 16 + rng() * 14, 6 + rng() * 4);
-    ctx.fill();
-  }
+  // Butterfly: on the pink flower on the left, on the teapot on the right.
+  if (variant === 0) drawButterfly(ctx, 170, 250, t, '#9b5de5', '#2d2118');
+  else drawButterfly(ctx, 340, 275, t, '#9b5de5', '#2d2118');
 }
 
+// ---- Scene 3: Lantern Night Market (9 differences) ------------------------
+
 const MARKET_DIFFS = [
-  { x: 480, y: 70, r: 32, label: 'the moon' },
-  { x: 300, y: 50, r: 22, label: 'the middle lantern' },
-  { x: 120, y: 70, r: 18, label: 'the bright star' },
-  { x: 304, y: 170, r: 22, label: 'the awning stripe' },
-  { x: 388, y: 224, r: 28, alt: { x: 388, y: 322 }, label: 'the market cat' },
-  { x: 250, y: 322, r: 16, label: 'the firefly' },
-  { x: 475, y: 189, r: 26, label: 'the hanging sign' },
-  { x: 282, y: 232, r: 26, label: 'the jars on the counter' },
-  { x: 204, y: 126, r: 16, label: 'the string-light bulb' },
+  { x: 500, y: 70, r: 26, label: "the moon's phase" },
+  { x: 150, y: 120, r: 24, label: 'the red lantern' },
+  { x: 200, y: 300, r: 26, label: 'the market cat', alt: { x: 420, y: 180 } },
+  { x: 300, y: 140, r: 24, label: 'the shop sign' },
+  { x: 90, y: 50, r: 20, label: 'the little star' },
+  { x: 400, y: 200, r: 24, label: 'the awning stripes' },
+  { x: 250, y: 90, r: 20, label: 'the string light' },
+  { x: 300, y: 372, r: 22, label: 'the cobblestone' },
+  { x: 520, y: 240, r: 24, label: "the vendor's hat" },
 ];
 
-// ---- The set ----------------------------------------------------------------
-export const SCENES = [
-  {
-    id: 'cafe',
-    name: 'Morning at the Cat Café',
-    timeLimit: 180,
-    seed: 101,
-    draw: drawCafe,
-    diffs: CAFE_DIFFS,
-  },
-  {
-    id: 'garden',
-    name: 'Garden Tea Party',
-    timeLimit: 150,
-    seed: 202,
-    draw: drawGarden,
-    diffs: GARDEN_DIFFS,
-  },
-  {
-    id: 'market',
-    name: 'Lantern Night Market',
-    timeLimit: 150,
-    seed: 303,
-    draw: drawMarket,
-    diffs: MARKET_DIFFS,
-  },
+function drawMarket(ctx, variant, rng, t) {
+  const W = CONFIG.sceneWidth;
+  const H = CONFIG.sceneHeight;
+  // Night sky and cobbled street.
+  const sky = ctx.createLinearGradient(0, 0, 0, 260);
+  sky.addColorStop(0, '#141b3d');
+  sky.addColorStop(1, '#2c3a6e');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, 260);
+  ctx.fillStyle = '#5d5a6e';
+  ctx.fillRect(0, 260, W, H - 260);
+  // Cobbles (seeded).
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  for (let i = 0; i < 60; i += 1) {
+    ellipse(ctx, rng.range(10, W - 10), rng.range(270, 392), rng.range(8, 16), rng.range(5, 8), 'rgba(255,255,255,0.10)');
+  }
+  // One cobble near the bottom is a heart on the left, plain on the right.
+  if (variant === 0) {
+    ctx.fillStyle = '#e76f51';
+    circle(ctx, 292, 368, 7, '#e76f51');
+    circle(ctx, 308, 368, 7, '#e76f51');
+    poly(ctx, [[285, 372], [315, 372], [300, 386]], '#e76f51');
+  }
+  // Stars: the little one at top left shines only on the left picture.
+  const stars = [[60, 40], [200, 30], [330, 46], [440, 30], [560, 44], [150, 70], [380, 80]];
+  for (const [sx, sy] of stars) star(ctx, sx, sy, 5, '#fff8d6');
+  if (variant === 0) star(ctx, 90, 50, 6, '#fff8d6');
+  // Moon: full on the left, crescent on the right.
+  circle(ctx, 500, 70, 30, '#fdf6d8');
+  if (variant === 1) circle(ctx, 512, 64, 26, '#2c3a6e');
+  circle(ctx, 492, 62, 4, 'rgba(180,170,140,0.5)');
+  circle(ctx, 506, 78, 5, 'rgba(180,170,140,0.5)');
+  // String lights across the top; one bulb is dark on the right picture.
+  ctx.strokeStyle = '#0d0d0d';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(20, 60);
+  ctx.quadraticCurveTo(300, 110, 580, 60);
+  ctx.stroke();
+  for (let i = 0; i < 9; i += 1) {
+    const bx = 60 + i * 60;
+    const by = 66 + Math.sin((bx / 580) * Math.PI) * 26;
+    const lit = !(variant === 1 && i === 3);
+    circle(ctx, bx, by + 8, 6, lit ? '#ffd23f' : '#3a3a4a');
+    if (lit) circle(ctx, bx, by + 8, 11, 'rgba(255, 210, 63, 0.25)');
+  }
+  // Stall on the left with an awning; the awning stripes swap colour.
+  rr(ctx, 60, 170, 180, 120, 6, '#6b4423');
+  for (let i = 0; i < 6; i += 1) {
+    ctx.fillStyle = i % 2 === 0
+      ? (variant === 0 ? '#e5484d' : '#2f9e44')
+      : '#fdf0d5';
+    ctx.fillRect(60 + i * 30, 150, 30, 22);
+  }
+  // Jars on the stall counter.
+  for (let i = 0; i < 3; i += 1) {
+    rr(ctx, 78 + i * 52, 240, 30, 30, 5, ['#d96a7b', '#f2a541', '#7fb3d5'][i]);
+  }
+  // Shop sign: TEA on the left, CAKE on the right.
+  rr(ctx, 250, 118, 100, 44, 8, '#fdf0d5');
+  ctx.strokeStyle = '#8e2f24';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(250, 118, 100, 44);
+  ctx.fillStyle = '#8e2f24';
+  ctx.font = 'bold 24px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(variant === 0 ? 'TEA' : 'CAKE', 300, 141);
+  // Stall on the right.
+  rr(ctx, 380, 170, 180, 120, 6, '#4a3b63');
+  for (let i = 0; i < 6; i += 1) {
+    ctx.fillStyle = i % 2 === 0 ? '#f2c230' : '#4a3b63';
+    ctx.fillRect(380 + i * 30, 150, 30, 22);
+  }
+  drawLantern(ctx, 150, 120, 26, variant === 0 ? '#e5484d' : '#f2a541', true);
+  drawLantern(ctx, 450, 120, 22, '#e5484d', true);
+  // The vendor behind the right stall; his hat is straw on the left,
+  // crimson on the right.
+  circle(ctx, 520, 215, 18, '#f2c89b');
+  ellipse(ctx, 520, 196, 26, 8, variant === 0 ? '#f2c230' : '#c0392b');
+  circle(ctx, 520, 192, 12, variant === 0 ? '#f2c230' : '#c0392b');
+  rr(ctx, 496, 236, 48, 54, 8, '#3fa7a0');
+  // The market cat: hiding behind the left stall on the left picture,
+  // perched on the right stall's roof on the right picture.
+  if (variant === 0) drawCat(ctx, 200, 300, 0.8, true, '#3a3a4a', '#cfcfdd');
+  else drawCat(ctx, 420, 180, 0.8, false, '#3a3a4a', '#cfcfdd');
+  // A gentle sway for the lanterns, driven by time t.
+  void t;
+}
+
+// ---- Scene table ----------------------------------------------------------
+
+const SCENE_DEFS = [
+  { draw: drawCafe, diffs: CAFE_DIFFS },
+  { draw: drawGarden, diffs: GARDEN_DIFFS },
+  { draw: drawMarket, diffs: MARKET_DIFFS },
 ];
 
-/**
- * Pre-render one panel of a scene into an offscreen canvas at scene
- * resolution (600 x 400). The pictures are static, so the game blits these
- * instead of redrawing every frame; only markers and animation sit on top.
- */
-export function renderScenePanel(scene, variant) {
+export function getDifferences(sceneIndex) {
+  return SCENE_DEFS[sceneIndex].diffs;
+}
+
+export function drawScene(ctx, sceneIndex, variant, rng, t) {
+  SCENE_DEFS[sceneIndex].draw(ctx, variant, rng, t);
+}
+
+// Pre-render one panel into an offscreen canvas, once, so the frame loop
+// only blits. The rng is seeded per scene + variant, so both pictures are
+// stable for a given seed.
+export function renderPanel(sceneIndex, variant, seed, t = 0) {
   const canvas = document.createElement('canvas');
-  canvas.width = 600;
-  canvas.height = 400;
+  canvas.width = CONFIG.sceneWidth;
+  canvas.height = CONFIG.sceneHeight;
   const ctx = canvas.getContext('2d');
-  scene.draw(ctx, variant, mulberry32(scene.seed + variant * 7), 0);
+  const rng = makeRng((seed ^ (sceneIndex * 7919) ^ (variant * 104729)) >>> 0);
+  SCENE_DEFS[sceneIndex].draw(ctx, variant, rng, t);
   return canvas;
 }

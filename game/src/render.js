@@ -1,246 +1,288 @@
 // render.js — draws the two panels, the markers, and the title / win /
 // time-up screens onto the canvas, and keeps the DOM HUD (timer, counter,
-// score, buttons) in step with the world. The panels are pre-rendered
-// scene pictures; only markers, hint rings, wrong-click flashes and the
-// gentle ambient animation are drawn per frame.
-import { PANEL, BOTTOM_MARGIN, MARKER_COLOR, HINT_COLOR, PANEL_GAP, SIDE_MARGIN } from './config.js';
-import { SCREEN_DONE, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN, currentScene } from './world.js';
-import { renderScenePanel } from './scenes.js';
+// score, buttons) in step with the world.
+//
+// The scene pictures are pre-rendered once per panel (renderPanel in
+// scenes.js) and blitted every frame; only the markers, the hint ring,
+// wrong-click flashes and the gentle shake move. A found difference is
+// circled in red on both panels — at its left-picture spot on the left
+// panel, at its right-picture spot (its `alt`, when it moved) on the
+// right one.
+import { CONFIG } from './config.js';
+import { renderPanel } from './scenes.js';
 
-const panelCache = new Map(); // "sceneId:variant" -> offscreen canvas
-
-function panelImage(scene, variant) {
-  const key = `${scene.id}:${variant}`;
-  let image = panelCache.get(key);
-  if (!image) {
-    image = renderScenePanel(scene, variant);
-    panelCache.set(key, image);
-  }
-  return image;
-}
-
-/** Where the two panels sit in the canvas, and the scale scene -> screen.
- * The canvas already starts below the 56px header (see index.html), so
- * `height` here is the canvas's own height: no header is subtracted. */
+// Where the two panels sit on a canvas of the given size, in canvas
+// pixels. The scene is 600 x 400; the panels scale together and centre.
 export function layout(width, height) {
-  const top = 0;
-  const areaHeight = height - BOTTOM_MARGIN;
-  const areaWidth = width - SIDE_MARGIN * 2;
-  const panelWidth = (areaWidth - PANEL_GAP) / 2;
-  const scale = Math.min(panelWidth / PANEL.width, areaHeight / PANEL.height);
-  const drawWidth = PANEL.width * scale;
-  const drawHeight = PANEL.height * scale;
-  const totalWidth = drawWidth * 2 + PANEL_GAP;
+  const panelMaxW = (width - CONFIG.pageMargin * 2 - CONFIG.panelGap) / 2;
+  const panelMaxH = height - CONFIG.pageMargin;
+  const scale = Math.min(panelMaxW / CONFIG.sceneWidth, panelMaxH / CONFIG.sceneHeight);
+  const drawWidth = CONFIG.sceneWidth * scale;
+  const drawHeight = CONFIG.sceneHeight * scale;
+  const totalWidth = drawWidth * 2 + CONFIG.panelGap;
   const startX = (width - totalWidth) / 2;
-  const startY = top + (areaHeight - drawHeight) / 2;
+  const startY = (height - drawHeight) / 2;
   return {
     scale,
-    left: { x: startX, y: startY, w: drawWidth, h: drawHeight },
-    right: { x: startX + drawWidth + PANEL_GAP, y: startY, w: drawWidth, h: drawHeight },
+    drawWidth,
+    drawHeight,
+    left: { x: startX, y: startY },
+    right: { x: startX + drawWidth + CONFIG.panelGap, y: startY },
   };
 }
 
-/** Which panel (0/1) a window point is over, and its scene coordinates. */
-export function locate(width, height, clientX, clientY) {
+// Turn a point in canvas pixels into a panel + scene coordinates, or
+// null when the point is outside both panels.
+export function locate(width, height, px, py) {
   const lay = layout(width, height);
-  for (const [panel, rect] of [[0, lay.left], [1, lay.right]]) {
-    if (clientX >= rect.x && clientX <= rect.x + rect.w && clientY >= rect.y && clientY <= rect.y + rect.h) {
-      return { panel, x: (clientX - rect.x) / lay.scale, y: (clientY - rect.y) / lay.scale };
+  for (const [panel, origin] of [[0, lay.left], [1, lay.right]]) {
+    if (
+      px >= origin.x && px <= origin.x + lay.drawWidth &&
+      py >= origin.y && py <= origin.y + lay.drawHeight
+    ) {
+      return {
+        panel,
+        x: (px - origin.x) / lay.scale,
+        y: (py - origin.y) / lay.scale,
+      };
     }
   }
   return null;
 }
 
-function drawMarker(ctx, x, y, r, color, pulse, now) {
-  const radius = r + 4 + (pulse ? Math.sin(now / 180) * 2.5 : 0);
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = color;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(x, y, radius + 3, 0, Math.PI * 2);
-  ctx.lineWidth = 1.2;
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.stroke();
+function formatTime(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function drawCheck(ctx, x, y, r) {
-  ctx.beginPath();
-  ctx.moveTo(x - r * 0.45, y);
-  ctx.lineTo(x - r * 0.12, y + r * 0.38);
-  ctx.lineTo(x + r * 0.5, y - r * 0.38);
-  ctx.lineWidth = 3.5;
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = MARKER_COLOR;
-  ctx.stroke();
-}
-
-function drawWrongX(ctx, x, y, r) {
-  ctx.beginPath();
-  ctx.moveTo(x - r, y - r);
-  ctx.lineTo(x + r, y + r);
-  ctx.moveTo(x + r, y - r);
-  ctx.lineTo(x - r, y + r);
-  ctx.lineWidth = 4;
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#ff4757';
-  ctx.stroke();
-}
-
-function drawPanel(ctx, scene, variant, rect, world, now, frozenT) {
-  ctx.save();
-  // Rounded clip so the picture sits in a card.
-  ctx.beginPath();
-  ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 12);
-  ctx.clip();
-  ctx.drawImage(panelImage(scene, variant), rect.x, rect.y, rect.w, rect.h);
-  // The pictures are static (pre-rendered at t = 0), so the frame is
-  // deterministic; only markers, hint rings and wrong-click flashes move.
-  ctx.restore();
-
-  // Markers, in scene space.
-  ctx.save();
-  ctx.translate(rect.x, rect.y);
-  ctx.scale(rect.w / PANEL.width, rect.h / PANEL.height);
-  for (const index of world.foundOrder) {
-    const diff = scene.diffs[index];
-    const pos = variant === 1 && diff.alt ? diff.alt : diff;
-    drawMarker(ctx, pos.x, pos.y, diff.r, MARKER_COLOR, false, now);
-    drawCheck(ctx, pos.x, pos.y, diff.r);
-  }
-  if (world.hint && now < world.hint.until) {
-    const diff = scene.diffs[world.hint.index];
-    const pos = variant === 1 && diff.alt ? diff.alt : diff;
-    drawMarker(ctx, pos.x, pos.y, diff.r, HINT_COLOR, true, now);
-  }
-  if (world.wrongFlash && world.wrongFlash.panel === variant && now < world.wrongFlash.until) {
-    drawWrongX(ctx, world.wrongFlash.x, world.wrongFlash.y, 14);
-  }
-  ctx.restore();
-}
-
-function drawOverlay(ctx, width, height, title, lines, accent) {
-  ctx.save();
-  ctx.fillStyle = 'rgba(20,16,32,0.62)';
-  ctx.fillRect(0, 0, width, height);
-  const boxW = Math.min(560, width - 80);
-  const boxH = 64 + lines.length * 30 + 92;
-  const bx = (width - boxW) / 2;
-  const by = (height - boxH) / 2;
-  ctx.fillStyle = '#fff8ec';
-  ctx.beginPath();
-  ctx.roundRect(bx, by, boxW, boxH, 16);
-  ctx.fill();
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#2d2118';
-  ctx.font = '700 34px Georgia, serif';
-  ctx.fillText(title, width / 2, by + 52);
-  ctx.font = '16px Georgia, serif';
-  ctx.fillStyle = '#5a4a38';
-  lines.forEach((line, i) => {
-    ctx.fillText(line, width / 2, by + 92 + i * 30);
-  });
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillStyle = '#8a6a4a';
-  ctx.fillText('Press Enter to continue — R to play again', width / 2, by + boxH - 24);
-  ctx.restore();
-}
-
-/** The one frame function. `frozenT` pins animation time for screenshots. */
-export function render(ctx, width, height, world, now, frozenT = null) {
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = '#241a12';
-  ctx.fillRect(0, 0, width, height);
-
-  // A little shake on a wrong click.
-  let shakeX = 0;
-  let shakeY = 0;
-  if (world.shakeUntil && now < world.shakeUntil) {
-    shakeX = (Math.random() - 0.5) * 7;
-    shakeY = (Math.random() - 0.5) * 7;
-  }
-  ctx.save();
-  ctx.translate(shakeX, shakeY);
-
-  const lay = layout(width, height);
-  const scene = currentScene(world);
-  drawPanel(ctx, scene, 0, lay.left, world, now, frozenT);
-  drawPanel(ctx, scene, 1, lay.right, world, now, frozenT);
-
-  // "LEFT" / "RIGHT" tags and the difference counter strip on the panels.
-  ctx.textAlign = 'left';
-  ctx.font = '700 13px system-ui, sans-serif';
-  for (const [rect, tag] of [[lay.left, 'A · ORIGINAL'], [lay.right, 'B · SPOT THE DIFFERENCE']]) {
-    ctx.fillStyle = 'rgba(20,16,32,0.72)';
-    const tw = ctx.measureText(tag).width + 18;
-    ctx.beginPath();
-    ctx.roundRect(rect.x + 8, rect.y + 8, tw, 24, 12);
-    ctx.fill();
-    ctx.fillStyle = '#ffe9b8';
-    ctx.fillText(tag, rect.x + 17, rect.y + 25);
-  }
-  ctx.restore();
-
-  if (world.screen === SCREEN_TITLE) {
-    drawOverlay(ctx, width, height, 'The Curious Cat Café', [
-      'A spot-the-difference hunt in three scenes.',
-      'Click every difference between picture A and picture B.',
-      'Wrong clicks cost 5 seconds — hints cost 25 points.',
-      'Scenes: Cat Café (7) · Garden Tea Party (8) · Night Market (9)',
-    ], '#c98f5f');
-  } else if (world.screen === SCREEN_WIN) {
-    const next = world.sceneIndex + 1 < 3 ? 'Next scene: ' + ['Morning at the Cat Café', 'Garden Tea Party', 'Lantern Night Market'][world.sceneIndex + 1] : 'That was the last scene!';
-    drawOverlay(ctx, width, height, 'Purr-fect!', [
-      `${scene.name} — all ${scene.diffs.length} differences found.`,
-      `Score: ${world.score}  ·  Best streak: ${world.bestStreak}`,
-      next,
-    ], '#5da24a');
-  } else if (world.screen === SCREEN_OVER) {
-    drawOverlay(ctx, width, height, "Time's up!", [
-      `${scene.name} — you found ${world.found.size} of ${scene.diffs.length}.`,
-      `Score: ${world.score}  ·  Total found: ${world.totalFound}`,
-      'The differences are still hiding. Try again!',
-    ], '#c0392b');
-  } else if (world.screen === SCREEN_DONE) {
-    drawOverlay(ctx, width, height, 'You found them all!', [
-      `All three scenes cleared — ${world.totalFound} differences.`,
-      `Final score: ${world.score}  ·  Best streak: ${world.bestStreak}`,
-      'Thanks for playing at the Cat Café.',
-    ], '#c98f5f');
-  }
-}
-
-// ---- DOM HUD ----------------------------------------------------------------
-
-export function updateHud(world, now) {
-  const scene = currentScene(world);
-  const setText = (id, value) => {
-    const el = document.getElementById(id);
-    if (el && el.textContent !== value) el.textContent = value;
+export function createRenderer(world, canvas) {
+  const ctx = canvas.getContext('2d');
+  const hud = {
+    scene: document.getElementById('hud-scene'),
+    timer: document.getElementById('hud-timer'),
+    found: document.getElementById('hud-found'),
+    score: document.getElementById('hud-score'),
+    message: document.getElementById('hud-message'),
+    hint: document.getElementById('btn-hint'),
+    restart: document.getElementById('btn-restart'),
+    mute: document.getElementById('btn-mute'),
+    status: document.getElementById('status'),
   };
-  setText('hud-scene', `${world.sceneIndex + 1} / 3 · ${scene.name}`);
-  const total = scene.diffs.length;
-  const found = world.found.size;
-  setText('hud-found', `Found ${found} / ${total}`);
-  const minutes = Math.floor(Math.max(0, world.timeLeft) / 60);
-  const seconds = Math.floor(Math.max(0, world.timeLeft) % 60);
-  setText('hud-timer', `${minutes}:${String(seconds).padStart(2, '0')}`);
-  setText('hud-score', `Score ${world.score}`);
-  const hintBtn = document.getElementById('btn-hint');
-  if (hintBtn) {
-    const label = `Hint (${world.hintsLeft})`;
-    if (hintBtn.textContent !== label) hintBtn.textContent = label;
-    hintBtn.disabled = world.screen !== SCREEN_PLAY || world.hintsLeft <= 0;
+  let panels = null; // { sceneIndex, left, right }
+  let lastCanvasW = 0;
+  let lastCanvasH = 0;
+
+  function ensurePanels() {
+    if (panels && panels.sceneIndex === world.sceneIndex) return;
+    panels = {
+      sceneIndex: world.sceneIndex,
+      left: renderPanel(world.sceneIndex, 0, world.seed, 0),
+      right: renderPanel(world.sceneIndex, 1, world.seed, 0),
+    };
   }
-  const timerEl = document.getElementById('hud-timer');
-  if (timerEl) timerEl.classList.toggle('low', world.timeLeft <= 30 && world.screen === SCREEN_PLAY);
-  const msgEl = document.getElementById('hud-message');
-  if (msgEl) {
-    const text = now < world.messageUntil ? world.message : '';
-    if (msgEl.textContent !== text) msgEl.textContent = text;
+
+  function drawMarker(x, y, color, pulse) {
+    const r = 20 + (pulse ? Math.sin(Date.now() / 180) * 2 : 0);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
   }
+
+  function drawCheck(x, y) {
+    ctx.strokeStyle = CONFIG.ringFoundColor;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x - 8, y);
+    ctx.lineTo(x - 2, y + 7);
+    ctx.lineTo(x + 9, y - 7);
+    ctx.stroke();
+  }
+
+  function drawOverlay(w, h, title, lines, hint) {
+    ctx.fillStyle = 'rgba(20, 12, 6, 0.72)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffe9b8';
+    ctx.font = 'bold 34px Georgia, serif';
+    ctx.fillText(title, w / 2, h / 2 - 66);
+    ctx.font = '19px Georgia, serif';
+    ctx.fillStyle = '#ffd9a0';
+    lines.forEach((lineText, i) => {
+      ctx.fillText(lineText, w / 2, h / 2 - 22 + i * 28);
+    });
+    if (hint) {
+      ctx.font = '15px system-ui, sans-serif';
+      ctx.fillStyle = '#f2c230';
+      ctx.fillText(hint, w / 2, h / 2 + 52 + lines.length * 4);
+    }
+  }
+
+  function drawPanels(now, w, h) {
+    ensurePanels();
+    const lay = layout(w, h);
+    // A wrong click shakes the whole frame briefly.
+    let shakeX = 0;
+    let shakeY = 0;
+    if (now < world.shakeUntil) {
+      const k = (world.shakeUntil - now) / 250;
+      shakeX = Math.sin(now / 24) * 5 * k;
+      shakeY = Math.cos(now / 31) * 3 * k;
+    }
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+    ctx.drawImage(panels.left, lay.left.x, lay.left.y, lay.drawWidth, lay.drawHeight);
+    ctx.drawImage(panels.right, lay.right.x, lay.right.y, lay.drawWidth, lay.drawHeight);
+    // Panel frames and A / B labels.
+    ctx.strokeStyle = '#3a2c1e';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(lay.left.x, lay.left.y, lay.drawWidth, lay.drawHeight);
+    ctx.strokeRect(lay.right.x, lay.right.y, lay.drawWidth, lay.drawHeight);
+    ctx.font = 'bold 16px Georgia, serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#fff';
+    ctx.fillText('A', lay.left.x + 10, lay.left.y + 8);
+    ctx.fillText('B', lay.right.x + 10, lay.right.y + 8);
+    // Markers, in scene coordinates, scaled onto each panel.
+    const diffs = world.differences;
+    for (const [panel, origin] of [[0, lay.left], [1, lay.right]]) {
+      ctx.save();
+      ctx.translate(origin.x, origin.y);
+      ctx.scale(lay.scale, lay.scale);
+      for (const i of world.found) {
+        const d = diffs[i];
+        const spot = panel === 0 ? { x: d.x, y: d.y } : (d.alt || { x: d.x, y: d.y });
+        drawMarker(spot.x, spot.y, CONFIG.ringColor, false);
+        drawCheck(spot.x, spot.y);
+      }
+      if (world.hintRing) {
+        const d = diffs[world.hintRing.index];
+        const spot = panel === 0 ? { x: d.x, y: d.y } : (d.alt || { x: d.x, y: d.y });
+        // Fixed radius on purpose: a pulsing ring would make the
+        // screenshot scenes differ from run to run.
+        drawMarker(spot.x, spot.y, CONFIG.hintColor, false);
+      }
+      if (world.flash) {
+        const f = world.flash;
+        ctx.strokeStyle = CONFIG.ringColor;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(f.x - 10, f.y - 10);
+        ctx.lineTo(f.x + 10, f.y + 10);
+        ctx.moveTo(f.x + 10, f.y - 10);
+        ctx.lineTo(f.x - 10, f.y + 10);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function syncHud(now) {
+    const scene = world.scene;
+    if (hud.scene) hud.scene.textContent = `${world.sceneIndex + 1} / 3 · ${scene.name}`;
+    if (hud.timer) {
+      hud.timer.textContent = formatTime(world.timeLeftSeconds);
+      hud.timer.classList.toggle('low', world.screen === 'play' && world.timeLeftSeconds <= 30);
+    }
+    if (hud.found) hud.found.textContent = `Found ${world.foundCount} / ${scene.differences}`;
+    if (hud.score) hud.score.textContent = `Score ${world.score}`;
+    const message = now < world.messageUntil ? world.message : '';
+    if (hud.message) hud.message.textContent = message;
+    if (hud.hint) {
+      hud.hint.textContent = `Hint (${world.hintsLeft})`;
+      hud.hint.disabled = world.screen !== 'play' || world.hintsLeft <= 0;
+    }
+    if (hud.restart) hud.restart.disabled = world.screen === 'title';
+    if (hud.status) {
+      hud.status.textContent =
+        world.screen === 'play'
+          ? `${scene.name}. ${world.foundCount} of ${scene.differences} differences found. ${world.timeLeftSeconds} seconds left. Score ${world.score}.`
+          : message;
+    }
+  }
+
+  return {
+    draw(now) {
+      // CSS size drives the layout; the backing store is scaled by the
+      // device pixel ratio so the picture stays crisp on hidpi screens.
+      const w = canvas.clientWidth || 1280;
+      const h = canvas.clientHeight || 480;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (w !== lastCanvasW || h !== lastCanvasH) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        lastCanvasW = w;
+        lastCanvasH = h;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#241a12';
+      ctx.fillRect(0, 0, w, h);
+      drawPanels(now, w, h);
+      if (world.screen === 'title') {
+        drawOverlay(
+          w,
+          h,
+          'The Curious Cat Café',
+          [
+            'Spot every difference between picture A and picture B.',
+            'Click a difference to circle it. Wrong clicks cost 5 seconds.',
+            'Three scenes: the café, the garden tea party, the night market.',
+          ],
+          'Press Enter to start · H hint · R restart · M mute · 1/2/3 pick a scene',
+        );
+      } else if (world.screen === 'cleared') {
+        drawOverlay(
+          w,
+          h,
+          'Scene clear!',
+          [
+            `${world.scene.name} — all ${world.scene.differences} differences found.`,
+            `Time bonus +${world.timeBonus} · Score ${world.score}`,
+          ],
+          world.sceneIndex + 1 < 3 ? 'Press Enter for the next scene' : 'Press Enter for the final score',
+        );
+      } else if (world.screen === 'timeup') {
+        drawOverlay(
+          w,
+          h,
+          "Time's up!",
+          [
+            `${world.scene.name} — you found ${world.foundCount} of ${world.scene.differences}.`,
+            `Score ${world.score}`,
+          ],
+          'Press R to retry the scene · Esc for the title',
+        );
+      } else if (world.screen === 'win') {
+        drawOverlay(
+          w,
+          h,
+          'You found them all!',
+          [
+            `All three scenes clear — ${world.totalFound} differences found.`,
+            `Final score ${world.score} · Best streak x${world.bestStreak}`,
+          ],
+          'Press Enter to play again · Esc for the title',
+        );
+      }
+      syncHud(now);
+    },
+    // Exposed for the self-test: how much of the canvas is actually
+    // painted (a blank canvas would fail it).
+    paintedPixelRatio() {
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let painted = 0;
+      for (let i = 3; i < data.length; i += 400) {
+        if (data[i] > 0) painted += 1;
+      }
+      return painted / Math.ceil(data.length / 400);
+    },
+  };
 }

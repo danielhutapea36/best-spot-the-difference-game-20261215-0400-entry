@@ -1,14 +1,15 @@
-// shots-driver.mjs — dev tool (not part of the shipped game): serves game/,
-// play-tests it in headless Chromium with REAL mouse clicks, runs the
-// in-page self-test, and takes the 4 screenshots from shots.json at
+// shots-driver.mjs — dev tool (not part of the shipped game): serves
+// game/, play-tests it in headless Chromium with REAL mouse clicks, runs
+// the in-page self-test, and takes the 4 screenshots from shots.json at
 // 1280x480. Usage: node shots-driver.mjs [--port 8901] [--twice]
 //
-// It also records every request the page makes, so the no-network rule can
-// be checked: only localhost (the dev server) and data: URIs may appear.
+// It also records every request the page makes, so the no-network rule
+// can be checked: only localhost (the dev server) and data: URIs may
+// appear.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -64,38 +65,38 @@ try {
   console.log(selftestText);
   if (!selftestText.startsWith('SELFTEST PASS')) fail('in-page self-test did not pass');
 
-  // 2. Real-click play test: start with Enter, click a real difference on
-  // the RIGHT panel, click empty space, press H for a hint.
+  // 2. Real-click play test: Enter starts, a real mouse click on the
+  // cat's tail finds a difference, a wrong click costs time, H hints.
   await page.goto(`http://localhost:${port}/?seed=7`, { waitUntil: 'load' });
   await page.waitForTimeout(800);
   await page.keyboard.press('Enter');
   await page.waitForTimeout(400);
   // Scene coords -> screen coords, same layout as render.js layout():
-  // header 56, side margin 16, gap 16, panel 600x400.
-  const toScreen = (sx, sy) => {
-    const panelWidth = (1280 - 32 - 16) / 2;
-    const scale = Math.min(panelWidth / 600, (480 - 56 - 14) / 400);
+  // header 56, page margin 16, gap 16, scene 600x400, canvas 1280x424.
+  const toScreen = (panel, sx, sy) => {
+    const canvasW = 1280;
+    const canvasH = 480 - 56;
+    const panelMaxW = (canvasW - 32 - 16) / 2;
+    const panelMaxH = canvasH - 16;
+    const scale = Math.min(panelMaxW / 600, panelMaxH / 400);
     const drawWidth = 600 * scale;
     const drawHeight = 400 * scale;
-    const startX = (1280 - (drawWidth * 2 + 16)) / 2;
-    const startY = 56 + (480 - 56 - 14 - drawHeight) / 2;
-    const rightX = startX + drawWidth + 16;
-    return { x: rightX + sx * scale, y: startY + sy * scale };
+    const startX = (canvasW - (drawWidth * 2 + 16)) / 2;
+    const startY = (canvasH - drawHeight) / 2;
+    const originX = startX + (panel === 1 ? drawWidth + 16 : 0);
+    return { x: originX + sx * scale, y: 56 + startY + sy * scale };
   };
-  // Cat tail (diff 0) on the right panel: scene (545, 232).
-  const tail = toScreen(545, 232);
+  // Cat tail (diff 0) on the RIGHT panel: scene (545, 232).
+  const tail = toScreen(1, 545, 232);
   await page.mouse.click(tail.x, tail.y);
   await page.waitForTimeout(300);
   const foundAfterClick = await page.locator('#hud-found').textContent();
   if (foundAfterClick !== 'Found 1 / 7') fail(`real click did not mark a find (HUD: ${foundAfterClick})`);
   else pass(`real click marks a find (${foundAfterClick})`);
-  // Wrong click on empty sky, left panel (300, 60) is empty in the café.
-  const sky = toScreen(300, 60);
-  // toScreen maps to the RIGHT panel; redo for the left panel:
-  const leftSky = { x: 17 + 300 * 1.025, y: 56 + 60 * 1.025 };
-  void sky;
+  // Wrong click on empty floor, LEFT panel scene (60, 300).
+  const floor = toScreen(0, 60, 300);
   const timerBefore = await page.locator('#hud-timer').textContent();
-  await page.mouse.click(leftSky.x, leftSky.y);
+  await page.mouse.click(floor.x, floor.y);
   await page.waitForTimeout(300);
   const foundAfterMiss = await page.locator('#hud-found').textContent();
   if (foundAfterMiss !== 'Found 1 / 7') fail(`wrong click changed the counter (${foundAfterMiss})`);

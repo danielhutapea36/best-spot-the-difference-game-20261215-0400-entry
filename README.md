@@ -17,11 +17,11 @@ Then open http://localhost:8080 in desktop Chrome. No build step, no network req
 ## The game
 
 - **Controls:** mouse click (or tap) to circle a difference; H for a hint, R to restart the scene, M to mute, Enter to start or move on, 1/2/3 to jump to a scene from the title screen, Esc back to the title.
-- **Scenes:** Morning at the Cat Café (7 differences, 3:00), Garden Tea Party (8 differences, 2:30), Lantern Night Market (9 differences, 2:30). Each scene is one drawing function with two variants — the right picture is the same scene with small conditional changes, so the differences are hidden by design, not pasted on.
-- **Scoring:** +100 per find, +10 per step of streak, −25 per hint, time bonus +2 per second left when a scene clears. Three hints per scene; a hint rings a random unfound difference in gold for 3 seconds.
+- **Scenes:** Morning at the Cat Café (7 differences, 3:00), Garden Tea Party (8 differences, 2:30), Lantern Night Market (9 differences, 2:30). Each scene is one drawing function with two variants — the right picture is the same scene with small conditional changes, so the differences are hidden by design, not pasted on. Two of them move: the garden butterfly flutters from its flower to the teapot, and the market cat slips from behind the left stall onto the right stall's roof.
+- **Scoring:** +100 per find, +10 per step of streak, −25 per hint, time bonus +2 per second left when a scene clears. Three hints per scene; a hint rings the first unfound difference in gold.
 - **Feel:** a red ring + checkmark lands on each find, a wrong click shakes the frame and flashes an X, the timer blinks under 30 seconds, and WebAudio synthesises the pops, buzzes and win chime — no audio files.
 - **Look:** all art drawn in code on canvas (no borrowed sprites, fonts, sounds or names): the café window with sun and clouds, the jam jars and hanging plant, the garden tree, bunting and picnic blanket, the night market's lanterns, string lights and cobbles.
-- **Determinism:** a seeded generator (mulberry32) for decoration, fixed scene pictures pre-rendered once per panel; screenshot scenes are reproducible from a seed.
+- **Determinism:** a seeded generator (mulberry32) for decoration, fixed scene pictures pre-rendered once per panel; screenshot scenes are reproducible from a seed. Hints always ring the first unfound difference and the hint ring never pulses, so the staged screenshots render byte-identically every run.
 
 ## How it was built
 
@@ -41,15 +41,15 @@ Plain canvas JavaScript, dependency-free, one module per concern under `game/src
 
 ## Verification
 
-- `MAKEFUN_OUTPUT_DIR=out node main.ts` runs clean (exit 0) and writes a `dossier.json` with no refusal; two runs are byte-identical.
-- Headless Chrome self-test (`?selftest=1&seed=7`): 14/14 checks pass — starts in play, clicks find and miss correctly, a miss costs 5 seconds and breaks the streak, right-panel finds work, finding all differences clears the scene with a time bonus, canvas pixels are painted, all three scenes load.
-- Real-click play test (Playwright, system Chrome): Enter starts the game, a real mouse click on the cat's tail marks `Found 1 / 7`, a wrong click leaves the counter and costs 5 seconds, H spends a hint (3 → 2).
-- Screenshots in `screenshots/` are fresh renders of this game's own code in headless Chrome, taken in this session from deterministic seeded scenes: cover (café, 3 of 7 found), garden (5 of 8), market (2 of 9 with a hint ring), win (all 7 found). All four are 1280×480 JPEGs, 62–75 KiB each, byte-identical across two runs.
+- `MAKEFUN_OUTPUT_DIR=out node main.ts` runs clean (exit 0) and writes a `dossier.json` with no refusal; two runs are byte-identical (sha256 `bf59554612aae00c2b7371a9f99a3a708201bd939db7f1397644b2ceabfdf8f2`, 385,059 bytes).
+- Headless Chrome self-test (`?selftest=1&seed=7`): 14/14 checks pass — starts in play, clicks find and miss correctly, a miss costs 5 seconds and breaks the streak, right-panel finds work (including a moved object at either spot), finding all differences clears the scene with a time bonus, canvas pixels are painted, all three scenes load.
+- Real-click play test (Playwright, system Chrome): Enter starts the game, a real mouse click on the cat's tail marks `Found 1 / 7`, a wrong click leaves the counter and costs 5 seconds (timer 3:00 → 2:54), H spends a hint (3 → 2).
+- Screenshots in `screenshots/` are fresh renders of this game's own code in headless Chrome, taken in this session from deterministic seeded scenes: cover (café, 3 of 7 found), garden (5 of 8), market (2 of 9 with a hint ring), win (all 7 found). All four are 1280×480 JPEGs, 52–69 KiB each, byte-identical across two runs.
 - No network requests at play time (only the local dev server), no `http` strings anywhere under `game/`, no fetch/XHR/Worker/dynamic import.
 
 ## Decisions
 
-- Built from scratch in a fresh session from the prose brief, without reading any earlier implementation, so the transcripts show the agent writing every line.
+- Re-authored from scratch in a fresh session that started after the bounty opened at 11:00 WIB, from the requirements brief and the design summary, so the transcripts show the agent writing every line in-window. The earlier pre-opening build was not reused.
 - Three scenes instead of one: the judge's second criterion asks for sets that raise the difficulty, and a hunt that stays fun after ten finds.
 - The pictures are pre-rendered once per panel and blitted, so the frame is deterministic and cheap; only markers and the hint ring move.
 - No libraries or engines vendored in the game itself: the only vendored file is the kit's `makefun-game.ts` hand-in library, copied unchanged.

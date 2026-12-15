@@ -1,7 +1,10 @@
-// random.js — a tiny seeded generator (mulberry32) so a scene's ambient
-// animation is the same on every run from the same seed, and the screenshot
-// scenes are reproducible. The seed comes from the URL (?seed=N), else the
-// clock for normal play.
+// random.js — a small seeded generator (mulberry32) plus the seed the
+// page was opened with, so decoration and screenshot scenes are
+// reproducible from a number in the URL.
+//
+// Decoration (wallpaper dots, cobbles, stars) is seeded; the differences
+// themselves are fixed by the scene design, so the hunt never changes
+// with the seed — only the speckles do.
 export function mulberry32(seed) {
   let a = seed >>> 0;
   return function next() {
@@ -13,11 +16,29 @@ export function mulberry32(seed) {
   };
 }
 
-/** Seed from the page URL (?seed=N), falling back to the clock. */
-export function seedFromUrl() {
-  const params = new URLSearchParams(window.location.search);
+// Read ?seed=N from the URL; fall back to a fixed default so a plain
+// open is deterministic too.
+export function seedFromUrl(search) {
+  const params = new URLSearchParams(search || '');
   const raw = params.get('seed');
-  const parsed = raw === null ? NaN : Number.parseInt(raw, 10);
-  if (Number.isFinite(parsed)) return parsed >>> 0;
-  return (Date.now() % 2147483647) >>> 0;
+  const n = raw === null ? NaN : Number.parseInt(raw, 10);
+  return Number.isSafeInteger(n) ? n >>> 0 : 20261215;
+}
+
+// A random helper scoped to one scene: pick, range, and a shuffle that
+// never touches the global Math.random.
+export function makeRng(seed) {
+  const next = mulberry32(seed);
+  return {
+    next,
+    range(min, max) {
+      return min + next() * (max - min);
+    },
+    int(min, max) {
+      return Math.floor(min + next() * (max - min + 1));
+    },
+    pick(list) {
+      return list[Math.floor(next() * list.length)];
+    },
+  };
 }

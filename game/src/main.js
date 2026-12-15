@@ -1,119 +1,183 @@
-// main.js — boot and the frame loop. One world, one canvas, fixed 60 Hz
-// simulation steps so play is identical at any frame rate. The URL drives
-// two special modes: ?shot=<name>&seed=N stages a deterministic screenshot
-// scene and freezes the clock, and ?selftest=1 plays the real rules with
-// scripted clicks and reports PASS/FAIL into the page.
-import { bindInput } from './input.js';
-import { render, updateHud } from './render.js';
+// main.js — boot and the frame loop. One world, one canvas, a fixed
+// 60 Hz simulation step so play is identical at any frame rate. The URL
+// drives two special modes: ?shot=<name>&seed=N stages a deterministic
+// screenshot scene and freezes the clock, and ?selftest=1 plays the real
+// rules with scripted clicks and reports PASS/FAIL into the page.
+import { seedFromUrl } from './random.js';
+import { createWorld } from './world.js';
+import { createRenderer } from './render.js';
+import { attachInput } from './input.js';
+import { audio } from './audio.js';
 import { stageShot } from './shots.js';
-import { SCREEN_PLAY, clickAt, createWorld, currentScene, startGame, startScene, tick } from './world.js';
+import { getDifferences, renderPanel } from './scenes.js';
 
+const params = new URLSearchParams(location.search);
+const seed = seedFromUrl(location.search);
 const canvas = document.getElementById('game');
-// The canvas's own CSS size (under the 56px header); the window size is the
-// fallback before first layout.
-const viewWidth = () => canvas.clientWidth || window.innerWidth;
-const viewHeight = () => canvas.clientHeight || window.innerHeight - 56;
-const ctx = canvas.getContext('2d');
-const params = new URLSearchParams(window.location.search);
-const world = createWorld();
+const world = createWorld(seed);
+const renderer = createRenderer(world, canvas);
+attachInput({ world, canvas, renderer });
 
-let frozenNow = null;
-let shotScreen = null;
+// ---- frame loop -----------------------------------------------------------
 
-if (params.get('shot')) {
-  const staged = stageShot(params.get('shot'), world);
-  frozenNow = staged.now;
-  shotScreen = staged.screen;
-}
-
-function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  // The canvas sits under the 56px header (see index.html), so size the
-  // backing store from the canvas itself, not the window.
-  const width = canvas.clientWidth || window.innerWidth;
-  const height = canvas.clientHeight || window.innerHeight - 56;
-  canvas.width = Math.round(width * dpr);
-  canvas.height = Math.round(height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
-
-window.addEventListener('resize', resize);
-resize();
-bindInput(canvas, world, () => (frozenNow !== null ? frozenNow : performance.now()));
-
-// The frame loop: fixed-step simulation, render every frame.
+let lastNow = performance.now();
 let accumulator = 0;
-let lastFrame = performance.now();
 const STEP_MS = 1000 / 60;
 
 function frame(now) {
-  const elapsed = Math.min(now - lastFrame, 250);
-  lastFrame = now;
-  if (frozenNow === null) {
-    accumulator += elapsed;
-    while (accumulator >= STEP_MS) {
-      accumulator -= STEP_MS;
-      if (world.screen === SCREEN_PLAY) tick(world, performance.now());
-    }
+  const dt = Math.min(now - lastNow, 250);
+  lastNow = now;
+  accumulator += dt;
+  while (accumulator >= STEP_MS) {
+    world.update(now, STEP_MS, () => audio.tick());
+    accumulator -= STEP_MS;
   }
-  const renderNow = frozenNow !== null ? frozenNow : performance.now();
-  render(ctx, viewWidth(), viewHeight(), world, renderNow, frozenNow);
-  updateHud(world, renderNow);
-  if (params.get('selftest') !== '1') requestAnimationFrame(frame);
-}
-
-// Headless self-test: plays the real rules with scripted clicks and writes
-// the verdict into #selftest and the console, then stops the loop.
-function selftest() {
-  const lines = [];
-  const check = (name, ok) => lines.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
-  try {
-    const now = 1_700_000_000_000;
-    startGame(world, now);
-    const scene = currentScene(world);
-    check('starts in play', world.screen === SCREEN_PLAY);
-    check('scene has 7 differences', scene.diffs.length === 7);
-    const first = clickAt(world, 0, scene.diffs[0].x, scene.diffs[0].y, now);
-    check('click on a difference finds it', first.result === 'found' && world.found.size === 1);
-    check('score rises on a find', world.score === 100);
-    const miss = clickAt(world, 1, 300, 60, now);
-    check('click on empty space misses', miss.result === 'miss');
-    check('a miss costs 5 seconds', Math.abs(world.timeLeft - (scene.timeLimit - 5)) < 0.001);
-    check('a miss breaks the streak', world.streak === 0);
-    const second = clickAt(world, 1, scene.diffs[1].x, scene.diffs[1].y, now);
-    check('right panel finds work too', second.result === 'found' && world.found.size === 2);
-    // Finish the scene through the real rules.
-    scene.diffs.forEach((d, i) => {
-      if (!world.found.has(i)) clickAt(world, 0, d.x, d.y, now);
-    });
-    check('finding all differences clears the scene', world.screen === 'win');
-    check('scene clear adds a time bonus', world.score > 700);
-    // Canvas actually painted.
-    render(ctx, viewWidth(), viewHeight(), world, now, now);
-    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    let painted = 0;
-    for (let i = 0; i < pixels.length; i += 401) if (pixels[i + 3] > 0) painted += 1;
-    check('canvas pixels are painted', painted > 100);
-    // The second scene loads its own pictures and differences.
-    startScene(world, 1, now);
-    check('second scene has 8 differences', currentScene(world).diffs.length === 8);
-    startScene(world, 2, now);
-    check('third scene has 9 differences', currentScene(world).diffs.length === 9);
-  } catch (err) {
-    lines.push(`FAIL exception: ${err.message}`);
-  }
-  const verdict = lines.every((line) => line.startsWith('PASS')) ? 'SELFTEST PASS' : 'SELFTEST FAIL';
-  const el = document.getElementById('selftest');
-  if (el) el.textContent = `${verdict}\n${lines.join('\n')}`;
-  console.log(verdict);
-  lines.forEach((line) => console.log(line));
-  document.title = verdict;
-}
-
-if (params.get('selftest') === '1') {
-  // One frame first so the canvas exists at full size, then test.
-  render(ctx, viewWidth(), viewHeight(), world, performance.now(), null);
-  selftest();
-} else {
+  renderer.draw(now);
   requestAnimationFrame(frame);
 }
+
+// ---- screenshot mode ------------------------------------------------------
+
+const shotName = params.get('shot');
+if (shotName) {
+  if (stageShot(world, shotName, seed)) {
+    renderer.draw(1000);
+    window.__shotReady = true;
+    document.title = `shot:${shotName}`;
+  } else {
+    document.title = `shot:unknown:${shotName}`;
+  }
+}
+
+// ---- self-test ------------------------------------------------------------
+//
+// Fourteen checks that play the real rules with scripted clicks. They
+// run against fresh worlds (never the one on screen) except the paint
+// check, which looks at the canvas the renderer just drew.
+function runSelfTest() {
+  const results = [];
+  const check = (name, ok) => results.push({ name, ok: !!ok });
+  const t = 1000;
+
+  // 1. A fresh world opens on the title screen.
+  const w1 = createWorld(7);
+  check('boots on the title screen', w1.screen === 'title');
+
+  // 2. Starting the game puts it in play on scene 0 with a full clock.
+  w1.startGame(t);
+  check(
+    'start puts the game in play on scene 0',
+    w1.screen === 'play' && w1.sceneIndex === 0 && w1.timeLeftSeconds === 180,
+  );
+
+  // 3. Clicking a real difference marks a find.
+  const tail = w1.differences[0];
+  check(
+    'click on a difference finds it',
+    w1.clickAt(tail.x, tail.y, t) === 'find' && w1.foundCount === 1,
+  );
+
+  // 4. Clicking the same difference again is polite, not a penalty.
+  const timeBefore = w1.timeLeftMs;
+  check(
+    'clicking a found difference is free',
+    w1.clickAt(tail.x, tail.y, t) === 'already' && w1.timeLeftMs === timeBefore,
+  );
+
+  // 5. A wrong click costs five seconds and breaks the streak.
+  w1.clickAt(60, 300, t); // empty floor, far from any café difference
+  check(
+    'a miss costs 5 seconds and breaks the streak',
+    w1.timeLeftMs === timeBefore - 5000 && w1.streak === 0,
+  );
+
+  // 6. A moved object counts at either of its two spots (right picture).
+  const w2 = createWorld(7);
+  w2.startGame(t);
+  w2.startScene(1, t);
+  const butterfly = w2.differences[1];
+  check(
+    'a right-picture spot finds the moved butterfly',
+    w2.clickAt(butterfly.alt.x, butterfly.alt.y, t) === 'find',
+  );
+
+  // 7. A hint spends one of three and rings an unfound difference.
+  const w3 = createWorld(7);
+  w3.startGame(t);
+  const hintsBefore = w3.hintsLeft;
+  const hinted = w3.useHint(t);
+  check(
+    'a hint spends one and rings a difference',
+    hinted !== null && w3.hintsLeft === hintsBefore - 1 && w3.hintRing !== null,
+  );
+
+  // 8. Finding every difference clears the scene with a time bonus.
+  const w4 = createWorld(7);
+  w4.startGame(t);
+  for (const d of w4.differences) w4.clickAt(d.x, d.y, t);
+  check(
+    'finding all differences clears the scene with a time bonus',
+    w4.screen === 'cleared' && w4.timeBonus > 0 && w4.score >= 910,
+  );
+
+  // 9. Advancing from a cleared scene starts the next one.
+  w4.advance(t);
+  check(
+    'advance moves to scene 1',
+    w4.screen === 'play' && w4.sceneIndex === 1 && w4.foundCount === 0,
+  );
+
+  // 10. All three scenes load with the right difference counts, and
+  // scene 3 keeps its 2:30 clock.
+  const w5 = createWorld(7);
+  const counts = [0, 1, 2].map((i) => getDifferences(i).length);
+  w5.startGame(t);
+  w5.startScene(2, t);
+  check(
+    'all three scenes load (7 / 8 / 9 differences), scene 3 at 2:30',
+    counts[0] === 7 && counts[1] === 8 && counts[2] === 9 &&
+      w5.differences.length === 9 && w5.timeLeftSeconds === 150,
+  );
+
+  // 11. The canvas is actually painted (not a blank frame).
+  renderer.draw(t);
+  check('canvas pixels are painted', renderer.paintedPixelRatio() > 0.5);
+
+  // 12. The timer counts down while playing.
+  const w6 = createWorld(7);
+  w6.startGame(t);
+  const before = w6.timeLeftMs;
+  w6.update(t + 1000, 1000, null);
+  check('the timer counts down in play', w6.timeLeftMs === before - 1000);
+
+  // 13. The clock hitting zero ends the scene.
+  w6.timeLeftMs = 400;
+  w6.update(t + 2000, 1000, null);
+  check("time up ends the scene", w6.screen === 'timeup');
+
+  // 14. Pre-rendering is deterministic: the same seed, same pixels.
+  const a = renderPanel(0, 0, 7, 0).toDataURL();
+  const b = renderPanel(0, 0, 7, 0).toDataURL();
+  check('pre-rendered panels are deterministic', a === b && a.length > 1000);
+
+  const passed = results.filter((r) => r.ok).length;
+  const lines = results.map((r) => `${r.ok ? 'PASS' : 'FAIL'} ${r.name}`);
+  const summary = `SELFTEST ${passed === results.length ? 'PASS' : 'FAIL'} ${passed}/${results.length}`;
+  const text = [summary, ...lines].join('\n');
+  const pre = document.getElementById('selftest');
+  if (pre) pre.textContent = text;
+  document.title = summary;
+  window.__selftest = { passed, total: results.length, text };
+  return passed === results.length;
+}
+
+if (params.has('selftest')) {
+  // Let one frame draw first so the paint check sees a real frame.
+  requestAnimationFrame(() => {
+    setTimeout(() => runSelfTest(), 50);
+  });
+}
+
+requestAnimationFrame(frame);
+
+export { world, renderer };
